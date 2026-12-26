@@ -57,7 +57,7 @@ Miscellaneous:
   --help                display this help and exit
   --verbose             verbose mode
   --keep-files          keep temporary files in the temporary directory
-  --temp-dir TMP        define the temporary directory (default: /tmp/webgrep)
+  --temp-dir TMP        define the temporary directory (default: a new private one)
 
 Output control:
   -m NUM, --max-count NUM

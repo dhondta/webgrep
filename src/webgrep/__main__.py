@@ -13,8 +13,9 @@ import requests
 import shutil
 import signal
 import sys
+import tempfile
 import urllib3
-from os.path import basename, dirname, exists, join, splitext
+from os.path import basename, commonpath, dirname, exists, join, lexists, realpath, splitext
 from subprocess import call, Popen, PIPE, STDOUT
 from urllib.parse import unquote, urlparse, urljoin
 from urllib.request import getproxies, url2pathname
@@ -48,7 +49,6 @@ DATA_NAME = '{}-{:>03}.{}'
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(message)s'
 PROXIES = getproxies() or {k.split('_')[0].lower(): os.environ[k] for k in ['HTTP_PROXY', 'HTTPS_PROXY', 'FTP_PROXY'] \
                            if k in os.environ.keys()}
-TEMP_DIR = '/tmp/webgrep'
 CACHE_FILE = "cache.json"
 
 
@@ -216,6 +216,53 @@ def __installed(item, itype, message=None):
         logger.warning("Unknown item type ({})".format(itype))
 
 
+def check_temp_dir(path):
+    """ Refuse a temporary folder that another user controls, as they could plant files, links or a cache in it.
+
+    :param path: path to the temporary folder
+    """
+    # check the path itself then, if this is a symbolic link, its target
+    for st in [os.lstat(path), os.stat(path)]:
+        if st.st_uid != os.geteuid():
+            raise PermissionError("temporary folder {} is owned by another user".format(path))
+    if st.st_mode & 0o002:
+        raise PermissionError("temporary folder {} is writable by any user".format(path))
+
+
+def prepare_temp_dir(path=None, keep=False):
+    """ Create the temporary folder, only accessible to the current user.
+
+    :param path: path to the temporary folder ; if None, a new folder with an unpredictable name is created or, when
+                  keeping files, a folder specific to the user, so that a next run can find the cache
+    :param keep: whether the content of an existing folder is to be kept
+    :return: path to the temporary folder
+    """
+    if path is None:
+        if not keep:
+            return tempfile.mkdtemp(prefix="webgrep-")
+        path = join(tempfile.gettempdir(), "webgrep-{}".format(os.geteuid()))
+    if lexists(path):
+        check_temp_dir(path)
+        if not keep:
+            shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    # check again, in case another user created it in the meantime
+    check_temp_dir(path)
+    return path
+
+
+def safe_path(*parts):
+    """ Build a relative path from untrusted (URL-derived) parts, so that it always stays inside the folder it is joined
+         to and cannot be mistaken for an option (-...) or a response file (@...) by the tools it is passed to.
+
+    :param parts: path parts, possibly including slashes
+    :return: relative path without any empty, '.' or '..' component
+    """
+    names = [n for n in "/".join(parts).replace("\0", "_").split("/") if n not in ["", "."]]
+    path = "/".join("_" if n == ".." else n for n in names)
+    return re.sub(r"^[-@]", "_", path)
+
+
 # --------------------- CLASSES SECTION ---------------------
 class ArgCollectOption(argparse.Action):
     """ Argparse action for handling keyword arguments collection in grep_opts so that these can be passed to grep. """
@@ -344,9 +391,11 @@ class Resource(object):
                 logger.warning("{} (from {})".format(str(e), self.parent.rel_fn))
                 self._error = True
                 return
-            fn = DATA_NAME.format(self.type, self.parent._raw_data, ext)
+            # the type and extension come from the Web page ; do not let them add path components
+            fn = DATA_NAME.format(*(re.sub(r"[^\w.+-]", "_", str(x)) for x in [self.type, self.parent._raw_data, ext]))
             self.rel_fn = "{}_{}".format(self.parent.rel_fn, fn)
             self.abs_fn = "{}_{}".format(self.parent.abs_fn, fn)
+            self._check_path()
             if len(data.strip('.')) > 0:
                 with open(self.abs_fn, 'wb') as f:
                     content = data if enc == "none" else base64.b64decode(data)
@@ -357,8 +406,9 @@ class Resource(object):
             url_path = parsed.path
             fn = basename(url_path) or "index.html"
             fp = dirname(url_path).strip('/')
-            self.rel_fn = join(self.netloc, fp, fn)
+            self.rel_fn = safe_path(self.netloc, fp, fn)
             self.abs_fn = join(args.tmp, self.rel_fn)
+            self._check_path()
         abs_fp = dirname(self.abs_fn)
         if not exists(abs_fp):
             os.makedirs(abs_fp)
@@ -384,6 +434,12 @@ class Resource(object):
             if self.type != "undefined":
                 args.cache.setdefault(url, {})
                 args.cache[url][self.rel_fn] = self.type
+
+    def _check_path(self):
+        """ Ensure that the resource is saved inside the temporary folder, also when following symbolic links. """
+        tmp = realpath(args.tmp)
+        if commonpath([tmp, realpath(self.abs_fn)]) != tmp:
+            raise ValueError("{} is outside of the temporary folder".format(self.abs_fn))
 
     def _load(self):
         """ Resource loading for use with '--keep-files', allowing to re-grep on different keywords without
@@ -618,8 +674,8 @@ def main():
     misc.add_argument("--verbose", action="store_true", help="verbose mode")
     misc.add_argument("--keep-files", dest="keep", action="store_true",
                       help="keep temporary files in the temporary directory")
-    misc.add_argument("--temp-dir", dest="tmp", default=TEMP_DIR,
-                      help="define the temporary directory (default: {})".format(TEMP_DIR))
+    misc.add_argument("--temp-dir", dest="tmp",
+                      help="define the temporary directory (default: a new private one)")
     # ----- END new arguments -----
     output = parser.add_argument_group("Output control")
     output.add_argument("-m", "--max-count", dest="m", metavar="NUM", type=int, action=ArgCollectOption,
@@ -684,21 +740,20 @@ def main():
     # ----- END new arguments -----
     args = parser.parse_args()
     args.cache = None
-    if not args.keep:
-        try:
-            shutil.rmtree(args.tmp, ignore_errors=True)
-        except OSError:
-            pass
-    else:
+    if args.pattern is None and (args.grep_opts is None or "--file" not in args.grep_opts and \
+       "--regexp" not in args.grep_opts):
+        parser.error("no pattern provided")
+    try:
+        args.tmp = prepare_temp_dir(args.tmp, args.keep)
+    except OSError as e:
+        parser.error(str(e))
+    if args.keep:
         try:
             args.cache_file = join(args.tmp, CACHE_FILE)
             with open(args.cache_file) as f:
                 args.cache = json.load(f)
         except Exception:
             args.cache = {}
-    if args.pattern is None and (args.grep_opts is None or "--file" not in args.grep_opts and \
-       "--regexp" not in args.grep_opts):
-        parser.error("no pattern provided")
     if not hasattr(args, "headers"):
         args.headers = {}
     # configure logging and get the root logger
@@ -717,30 +772,27 @@ def main():
                                           if __installed(k, v[0], None if "-s" in (args.grep_opts or []) else v[2])])
     # running the main stuff ;
     done = []
-    #  if a cache exists and --keep-files is used, use it
-    if args.cache:
-        for url in args.url:
-            if url in done:
-                continue
-            for rel_fn in args.cache.get(url).keys():
-                with Resource(rel_fn) as res:
-                    res.grep()
-        __exit_handler()
-    #  otherwise, download the page and its resources
     try:
         session = requests.Session()
         session.mount("file://", LocalFileAdapter())
-        logger.debug("Creating temporary folder {}".format(args.tmp))
+        logger.debug("Using temporary folder {}".format(args.tmp))
         logger.debug("Cache {}".format(["enabled", "disabled"][args.cache is None]))
-        if not exists(args.tmp):
-            os.makedirs(args.tmp)
         for url in args.url:
             if url in done:
                 continue
+            done.append(url)
+            #  if --keep-files is used and the URL is in the cache, use it
+            if args.cache and url in args.cache:
+                logger.debug("Using cache for page {} and its associated resources".format(url))
+                for rel_fn in list(args.cache[url]):
+                    # force an empty scheme and host, otherwise "host:port/..." is parsed with "host" as the scheme
+                    with Resource("///" + rel_fn) as res:
+                        res.grep()
+                continue
+            #  otherwise, download the page and its resources
             logger.debug("Downloading page {} and its associated resources".format(url))
             with Resource(url) as page:
                 page.grep().handle()
-            done.append(url)
     except Exception as e:
         logger.exception("Unexpected error: {}".format(str(e)))
         __exit_handler(code=1)

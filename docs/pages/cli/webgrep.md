@@ -4,7 +4,7 @@
 $ webgrep [OPTION]... PATTERN [URL]...
 ```
 
-`webgrep` downloads each URL, saves it to a temporary folder (`/tmp/webgrep` by default, see `--temp-dir`) and greps it with the `grep` tool. With `-r` or `-R`, it also downloads and greps the images, scripts and style sheets of the page, after preprocessing them (see [How it works](../internals.md)).
+`webgrep` downloads each URL, saves it to a temporary folder (a new private one by default, see `--temp-dir`) and greps it with the `grep` tool. With `-r` or `-R`, it also downloads and greps the images, scripts and style sheets of the page, after preprocessing them (see [How it works](../internals.md)).
 
 ## Methodology
 
@@ -33,7 +33,7 @@ $ webgrep [OPTION]... PATTERN [URL]...
     ```
 
 !!! tip "Re-grepping without downloading again"
-    With `--keep-files`, the downloaded resources are kept in the temporary folder with a cache, so that a next run with `--keep-files` greps them for another pattern without downloading them again.
+    With `--keep-files`, the downloaded resources are kept in the temporary folder (`/tmp/webgrep-<uid>` by default, where `<uid>` is your user ID) with a cache, so that a next run with `--keep-files` greps them for another pattern without downloading them again. A folder that belongs to another user, or that any user can write to, is refused.
 
 ## Options
 
@@ -73,7 +73,7 @@ Miscellaneous:
   --help                display this help and exit
   --verbose             verbose mode
   --keep-files          keep temporary files in the temporary directory
-  --temp-dir TMP        define the temporary directory (default: /tmp/webgrep)
+  --temp-dir TMP        define the temporary directory (default: a new private one)
 
 Output control:
   -m NUM, --max-count NUM

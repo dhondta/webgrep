@@ -1,15 +1,17 @@
 # -*- coding: UTF-8 -*-
 import base64
 import functools
+import os
 import re
 import sys
+import tempfile
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import main
+from webgrep.__main__ import main, prepare_temp_dir, safe_path
 
 
 # 1x1 transparent PNG
@@ -132,3 +134,86 @@ def test_local_file(monkeypatch, capsys, tmp_path):
     code, out = run(monkeypatch, capsys, tmp_path, "FLAG", page.as_uri())
     assert code == 0
     assert "FLAG-LOCAL" in out
+
+
+@pytest.mark.parametrize("parts, expected", [
+    (("host", "a/b", "c.png"), "host/a/b/c.png"),
+    (("host", "../../x", "y"), "host/_/_/x/y"),
+    (("..", "", ".."), "_/_"),
+    (("", "/etc", "passwd"), "etc/passwd"),
+    (("-f@host", "", "x"), "_f@host/x"),
+    (("@host", "", "x"), "_host/x"),
+])
+def test_safe_path(parts, expected):
+    assert safe_path(*parts) == expected
+
+
+def test_no_write_outside_temp_dir(site, tmp_path_factory, monkeypatch, capsys, tmp_path):
+    payload = base64.b64encode(b"ESCAPED").decode()
+    page = tmp_path_factory.getbasetemp() / "site0" / "evil.html"
+    page.write_text("""<p>FLAG-EVIL</p>
+<img src="{0}../../img.png">
+<img src="data:image/x/../evil.html_image-001.y/z;none,...">
+<img src="data:image/y/../../../../data.txt;base64,{1}">""".format(site, payload))
+    code, out = run(monkeypatch, capsys, tmp_path, "--keep-files", "-r", "FLAG", site + "evil.html")
+    assert code == 0
+    assert "FLAG-EVIL" in out
+    # everything written is inside the temporary folder
+    assert [p.name for p in tmp_path.iterdir()] == ["webgrep"]
+
+
+def test_default_temp_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    first, second = prepare_temp_dir(), prepare_temp_dir()
+    assert first != second
+    # with --keep-files, the folder and its content are reused
+    kept = prepare_temp_dir(keep=True)
+    (tmp_path / os.path.basename(kept) / "cache.json").write_text("{}")
+    assert prepare_temp_dir(keep=True) == kept
+    assert os.listdir(kept) == ["cache.json"]
+    for path in [first, second, kept]:
+        assert os.stat(path).st_mode & 0o777 == 0o700
+
+
+def test_default_temp_dir_removed(site, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["webgrep", "-d", "FLAG", site])
+    with pytest.raises(SystemExit) as e:
+        main()
+    assert e.value.code == 0
+    assert "FLAG" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_unsafe_temp_dir_refused(monkeypatch, tmp_path, keep):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    (folder / "file").write_text("content")
+    folder.chmod(0o777)
+    with pytest.raises(PermissionError, match="writable by any user"):
+        prepare_temp_dir(str(folder), keep)
+    folder.chmod(0o700)
+    uid = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+    with pytest.raises(PermissionError, match="owned by another user"):
+        prepare_temp_dir(str(folder), keep)
+    # a refused folder is left untouched
+    assert (folder / "file").exists()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_keep_files_with_another_url(site, monkeypatch, capsys, tmp_path, host):
+    page, script = site.replace("127.0.0.1", host), site.replace("127.0.0.1", host) + "script.js"
+    code, out = run(monkeypatch, capsys, tmp_path, "--keep-files", "FLAG-INLINE", page)
+    assert code == 0
+    assert "FLAG-INLINE-SCRIPT" in out
+    # mark the cached copy, to tell it from a new download
+    folder = tmp_path / "webgrep" / page.split("/")[2]
+    (folder / "index.html").write_text("FLAG-CACHED")
+    # the cached URL is grepped from the cache, including its inline items, and the new one is downloaded
+    code, out = run(monkeypatch, capsys, tmp_path, "--keep-files", "FLAG", page, script)
+    assert code == 0
+    for flag in ["FLAG-CACHED", "FLAG-INLINE-SCRIPT", "FLAG-SCRIPT"]:
+        assert flag in out
+    assert "FLAG-PAGE" not in out

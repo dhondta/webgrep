@@ -2,7 +2,7 @@
 
 ## Overall design
 
-WebGrep processes the input resource by resource, meaning that it first greps the Web page, then downloads and greps resource by resource, so that it behaves just like the normal `grep` tool. For this purpose, files are downloaded and saved to a temporary folder (`/tmp/webgrep` by default, see `--temp-dir`).
+WebGrep processes the input resource by resource, meaning that it first greps the Web page, then downloads and greps resource by resource, so that it behaves just like the normal `grep` tool. For this purpose, files are downloaded and saved to a temporary folder (a new private one by default, see `--temp-dir`).
 
 In terms of a class diagram, it gives a `Resource` class that recursively composes other instances, as depicted in the following figure:
 
