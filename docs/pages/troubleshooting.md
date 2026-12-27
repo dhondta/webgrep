@@ -39,4 +39,4 @@ An error on a resource does not prevent the others from being processed.
 - A resource used several times in a page is downloaded and output each time.
 - An image is only recognized from its `Content-Type`: when it is served as `application/octet-stream`, the image tools do not apply.
 - `--timeout` applies to each wait for data, not to the whole download: a server that keeps sending data slowly is not interrupted.
-- The output is not sanitized, like with `grep`: a malicious page can include terminal escape sequences. Pipe it to `cat -v` or `less` if in doubt.
+- On a terminal, control characters are displayed in a visible form (e.g. `^[` for the escape character), so that a malicious page cannot alter it. They are kept as is when the output goes to a file or another command.

@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import (IMAGE_TOOLS, css_unminifier, decode_text, free_path, get_origin, main,
+from webgrep.__main__ import (IMAGE_TOOLS, css_unminifier, decode_text, free_path, get_origin, main, neutralize,
                               prepare_temp_dir, safe_path)
 
 
@@ -764,3 +764,29 @@ def test_image_embedded_in_minified_style(web, monkeypatch, capsys, tmp_path):
     url = web({"/a.css": ("text/css", css)})
     run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url + "/a.css")
     assert seen == [PNG + b"FLAG-EMBEDDED"]
+
+
+@pytest.mark.parametrize("text, colors, expected", [
+    ("a\tb\n", False, "a\tb\n"),
+    ("caf\u00e9 \u65e5\n", False, "caf\u00e9 \u65e5\n"),
+    ("a\r\nb\rc", False, "a\nb^Mc"),
+    ("\x1b[2J\x07\x7f\x9b2J", True, "^[[2J^G^?\\x9b2J"),
+    ("\x1b[01;31m\x1b[KFLAG\x1b[m\x1b[K", True, "\x1b[01;31m\x1b[KFLAG\x1b[m\x1b[K"),
+    ("\x1b[01;31m\x1b[KFLAG", False, "^[[01;31m^[[KFLAG"),
+])
+def test_neutralize(text, colors, expected):
+    assert neutralize(text, colors) == expected
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_escape_sequences(web, monkeypatch, capsys, tmp_path, terminal):
+    url = web({"/": ("text/html", 'FLAG\x1b[2J<img src="http://127.0.0.1:1/\x1b[2J.png">')})
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(sys, "argv", ["webgrep", "-d", "-R", "--temp-dir", str(tmp_path / "webgrep"), "FLAG", url])
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    with pytest.raises(SystemExit):
+        main()
+    captured = capsys.readouterr()
+    assert ("\x1b[2J" in captured.out) is not terminal
+    assert ("\x1b[01;31m" in captured.out) is terminal
+    assert "\x1b[2J" not in captured.err

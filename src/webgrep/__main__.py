@@ -339,8 +339,31 @@ def color_enabled(when):
     return when == "always" or when == "auto" and sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
 
 
+def neutralize(text, colors=False):
+    """ Make the control characters visible, as a Web page could otherwise use them to alter the terminal.
+
+    :param text: text to be displayed
+    :param colors: whether the color sequences, as output by grep, are to be kept
+    :return: text with only newlines and tabs as control characters
+    """
+    def _escape(match):
+        char = match.group()
+        if len(char) > 1:  # end of line or color sequence
+            return "\n" if char == "\r\n" else char
+        return "^" + chr(ord(char) ^ 64) if ord(char) < 128 else "\\x{:02x}".format(ord(char))
+    return re.sub(("\x1b\\[[0-9;]*m\x1b\\[K|" if colors else "") + "\r\n|[\x00-\x08\x0b-\x1f\x7f-\x9f]", _escape, text)
+
+
+def neutralize_record(record):
+    """ Logging filter ; the messages can hold links or headers from a Web page. """
+    record.msg, record.args = neutralize(record.getMessage()), ()
+    return True
+
+
 def output(text):
-    """ Write the output of grep as is. """
+    """ Write the output of grep, as is unless this is to a terminal. """
+    if sys.stdout.isatty():
+        text = neutralize(text, color_enabled(args.color))
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -784,7 +807,7 @@ class Resource(object):
         err = err.decode('utf-8', 'replace')
         if err and err not in args.grep_errors:  # e.g. a bad pattern gives the same error for each resource
             args.grep_errors.append(err)
-            sys.stderr.write(err)
+            sys.stderr.write(neutralize(err))
         if len(out) > 0:
             output(out.decode('utf-8', 'replace'))
         return self
@@ -1027,6 +1050,7 @@ def main():
     coloredlogs.DEFAULT_LOG_FORMAT = LOG_FORMAT
     coloredlogs.DEFAULT_DATE_FORMAT = DATE_FORMAT
     coloredlogs.install(args.verbose)
+    logger.addFilter(neutralize_record)
     # attach tools and preprocessors to args
     for item in ['tools', 'preprocessors']:
         for res in RESOURCE_TYPES:

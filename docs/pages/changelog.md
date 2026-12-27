@@ -9,6 +9,7 @@ Only the main changes are listed. See the [commits](https://github.com/dhondta/w
 - An unreachable proxy is reported. The requests were sent directly before, which could reveal the IP address of the user.
 - `--disable-proxy` also applies to redirections, and `NO_PROXY` is honored.
 - A remote page cannot refer or redirect to local files.
+- A page cannot send escape sequences to the terminal.
 
 **To check when upgrading**
 
