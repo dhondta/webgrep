@@ -38,5 +38,4 @@ An error on a resource does not prevent the others from being processed.
 
 - WebGrep does not crawl: the links to other pages are not followed.
 - Some references are not followed: `srcset`, `<picture>`, icons, `style` attributes, video posters and the CSS `@import` rule. Give their URLs explicitly.
-- An image is only recognized from its `Content-Type`: when it is served as `application/octet-stream`, the image tools do not apply.
 - On a terminal, control characters are displayed in a visible form (e.g. `^[` for the escape character), so that a malicious page cannot alter it. They are kept as is when the output goes to a file or another command.

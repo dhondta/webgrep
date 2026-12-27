@@ -845,3 +845,25 @@ def test_repeated_resource(web, monkeypatch, capsys, tmp_path):
     # but it is processed for each requested page
     run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url, url + "/other")
     assert len(seen) == 3
+
+
+@pytest.mark.parametrize("content_type", ["application/x-javascript", "Text/JavaScript; charset=utf-8",
+                                          "application/ecmascript", "text/plain"])
+def test_script_types(web, monkeypatch, capsys, tmp_path, content_type):
+    url = web({"/a.js?v=1": (content_type, SCRIPT)}) + "/a.js?v=1"
+    assert 'var a = "FLAG-SCRIPT";' in run(monkeypatch, capsys, tmp_path, "FLAG", url)[1]
+
+
+@pytest.mark.parametrize("content_type, content, is_image", [
+    ("application/octet-stream", PNG, True),
+    ("text/plain", b"\xff\xd8\xff\xe0...", True),
+    ("", b"RIFF\x0a\x0d\x00\x00WEBPVP8 ", True),
+    ("text/plain", b"BMW is a car, not a bitmap", False),
+    ("application/pdf", PNG, False),
+    ("text/html", PNG, False),
+])
+def test_image_recognition(web, monkeypatch, capsys, tmp_path, content_type, content, is_image):
+    seen = []
+    monkeypatch.setitem(IMAGE_TOOLS, "raw", ("function", lambda r: seen.append(open(r.abs_fn, "rb").read()), None))
+    run(monkeypatch, capsys, tmp_path, "FLAG", web({"/a": (content_type, content)}) + "/a")
+    assert seen == [content] * is_image

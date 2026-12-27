@@ -51,6 +51,10 @@ MAX_TIME = 300  # seconds per download
 MAX_SIZE = 100  # megabytes per download
 # MIME types of the local files that are handled, in addition to images
 LOCAL_TYPES = ["text/html", "text/css", "text/javascript", "application/javascript"]
+SCRIPT_TYPES = [t + "/" + s for t in ["application", "text"] for s in ["javascript", "x-javascript", "ecmascript"]]
+# types that do not tell anything about the content, in which case images are recognized from their first bytes
+GENERIC_TYPES = ["", "application/octet-stream", "binary/octet-stream", "text/plain"]
+IMAGE_REGEX = re.compile(rb"\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF.{4}WEBP|II\*\0|MM\0\*|BM.{4}\0{4}", re.S)
 # same exit codes as grep
 EXIT_MATCH, EXIT_NO_MATCH, EXIT_ERROR = 0, 1, 2
 BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
@@ -741,21 +745,22 @@ class Resource(object):
         if self._error:
             self.type = "failure"
             return
-        try:
-            ct = self.response.headers['Content-Type'].split(';')[0].split(',')
-        except:
+        mime = getattr(self, "response", None) and self.response.headers.get('Content-Type')
+        if not mime:
             self.type = "undefined"
             return
-        _, ext = splitext(self.url)
+        # some servers give several types
+        mimes = [m.strip().lower() for m in mime.split(";")[0].split(",")]
+        ext = splitext(urlparse(self.url).path)[1].lower()
         # only consider the following MIME types
-        if any(c.startswith("image") for c in ct):
+        if any(m.startswith("image") for m in mimes):
             self.type = "image"
-        elif "text/css" in ct:
+        elif "text/css" in mimes:
             self.type = "style"
-        elif "application/javascript" in ct or "text/javascript" in ct or \
-            (any(c in ["application/octet-stream", "text/plain", "text/html"] for c in ct) and ext == ".js"):
+        elif any(m in SCRIPT_TYPES for m in mimes) or \
+            any(m in ["application/octet-stream", "text/plain", "text/html"] for m in mimes) and ext in [".js", ".mjs"]:
             self.type = "script"
-        elif "text/html" in ct:
+        elif any(m in ["text/html", "application/xhtml+xml"] for m in mimes):
             self.type = "page"
         else:
             self.type = "other"
@@ -801,6 +806,10 @@ class Resource(object):
         self._error = resp.status_code != 200
         self._update_type()
         if resp.status_code == 200:
+            mime = resp.headers.get('Content-Type', "").split(";")[0].strip().lower()
+            if self.type in ["other", "undefined"] and mime in GENERIC_TYPES and IMAGE_REGEX.match(self.content):
+                logger.debug("> Image recognized from its content")
+                self.type = "image"
             # images handled separately, no preprocessor applied
             if self.type == "image":
                 with open(self.abs_fn, 'wb') as f:
