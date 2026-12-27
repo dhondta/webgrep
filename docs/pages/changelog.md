@@ -1,0 +1,49 @@
+# Changelog
+
+Only the main changes are listed. See the [commits](https://github.com/dhondta/webgrep/commits/main) for the details.
+
+## Next release
+
+**Security**
+
+- An unreachable proxy is reported. The requests were sent directly before, which could reveal the IP address of the user.
+- `--disable-proxy` also applies to redirections, and `NO_PROXY` is honored.
+- A remote page cannot refer or redirect to local files.
+
+**To check when upgrading**
+
+- The exit code is the one of `grep`: `1` without any match and `2` for an error, instead of `0`.
+- The output is only colored on a terminal. Use `--color=always` for the previous behavior.
+- The errors of `grep` go to the standard error, and there are no more blank lines between the resources.
+
+**Improvements**
+
+- A resource or handler that fails does not stop the processing anymore.
+- Relative links are resolved correctly for URLs without a trailing slash, redirected pages and `<base href>`.
+- Handlers apply to local files (`file://`).
+- Comments, strings and embedded images are kept intact in minified style sheets.
+- URLs that only differ by their query are handled separately.
+- New options: `--timeout` and `--color`. `-f` supports relative paths and the standard input.
+- Options can be given between the pattern and the URLs, and several URLs with `-e` or `-f`.
+
+## 1.22
+
+**Security**
+
+- TLS certificates are verified. Use `-k` for a site with a self-signed or expired certificate.
+- The value of `--cookie` is only sent to the origin of the given URL.
+
+**Improvements**
+
+- The charset of the resources is taken into account ([#2](https://github.com/dhondta/webgrep/issues/2)).
+
+## 1.21
+
+**Security**
+
+- A page cannot write files outside of the temporary folder anymore (path traversal).
+- The temporary folder is private and has an unpredictable name.
+
+**Improvements**
+
+- `--keep-files` supports several URLs, and hosts with a port.

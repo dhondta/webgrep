@@ -6,6 +6,20 @@ $ webgrep [OPTION]... PATTERN [URL]...
 
 `webgrep` downloads each URL, saves it to a temporary folder (a new private one by default, see `--temp-dir`) and greps it with the `grep` tool. With `-r` or `-R`, it also downloads and greps the images, scripts and style sheets of the page, after preprocessing them (see [How it works](../internals.md)).
 
+The options are the ones of `grep`, except for these:
+
+| Option                                | Description                                                                                |
+|---------------------------------------|--------------------------------------------------------------------------------------------|
+| `-r`                                  | also grep the resources of the [same origin](../internals.md#same-origin)                  |
+| `-R`                                  | also grep all the resources, including those of other sites                                |
+| `--include-headers`                   | also grep the HTTP response headers                                                        |
+| `--cookie`, `--referer`               | set these request headers                                                                  |
+| `-k`                                  | do not verify TLS certificates                                                             |
+| `--timeout`                           | time to wait for a server that does not respond, in seconds                                |
+| `-d`, `--http-proxy`, `--https-proxy` | ignore or set the [proxy](#proxy)                                                          |
+| `--keep-files`, `--temp-dir`          | keep the downloaded files for another search, and choose where                             |
+| `--verbose`                           | show the requests, the handlers and the `grep` commands                                    |
+
 ## Methodology
 
 1. Only grep the Web page:

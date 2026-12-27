@@ -16,6 +16,16 @@ $ pip install webgrep-tool
 
 This installs the `webgrep` command.
 
+!!! tip "Error: externally-managed-environment"
+    Recent Linux distributions do not allow `pip` to install packages for the whole system. Use [`pipx`](https://pipx.pypa.io), which installs the tool in its own environment:
+
+    ```console
+    $ sudo apt-get install pipx
+    $ pipx install webgrep-tool
+    ```
+
+To upgrade, use `pip install --upgrade webgrep-tool` or `pipx upgrade webgrep-tool`, after a look at the [changelog](changelog.md).
+
 ## Optional tools
 
 The image handlers rely on external tools. WebGrep works without them: a missing tool is skipped with a warning (use `-s` to silence it).
@@ -30,3 +40,5 @@ The image handlers rely on external tools. WebGrep works without them: a missing
 ```console
 $ sudo apt-get install libimage-exiftool-perl steghide binutils tesseract-ocr
 ```
+
+To see which ones are missing, run `webgrep` without `-s` on any page: a warning is displayed for each of them.

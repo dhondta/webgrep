@@ -33,6 +33,8 @@ CI (`.github/workflows/python-package.yml`) installs the package on Python 3.10 
 
 ## Releasing
 
+First, complete the [changelog](changelog.md) and rename its *Next release* section to the new version.
+
 The version is stored in `src/webgrep/VERSION.txt`. On each push to `main`, CI checks whether that version is already on PyPI. If it is not, CI builds the package and publishes it.
 
 ## Building this documentation

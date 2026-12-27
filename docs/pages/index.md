@@ -12,7 +12,7 @@ The WebGrep tool aims to grep a Web page and, if required, its related resources
 For this purpose, WebGrep :
 
 - Relies on the common `grep` tool.
-- Mimics every option of this tool except `-r` (recursive) as, by design, WebGrep is not aimed to crawl Web pages.
+- Supports most of its options. `-r` and `-R` have another meaning, though: they include the resources of the page as, by design, WebGrep is not aimed to crawl Web pages.
 - Gets page-related resources like images, scripts and style sheets.
 - Holds extra features for applying transformations on these resources in order to get more relevant results.
 
@@ -25,6 +25,32 @@ Example Domain
 ```
 
 See [Installation](installation.md) for the system requirements [Command-line tool](cli/webgrep.md) for the options and [Resource handlers](handlers.md) for what can be found in scripts, style sheets and images.
+
+-----
+
+## What it finds
+
+On a page with a flag hidden in each of its resources, `curl` and `grep` only find the one of the page itself:
+
+```console
+$ curl -s http://localhost:8000 | grep -o 'FLAG{[a-z_]*}'
+FLAG{html_comment}
+```
+
+WebGrep also finds the ones in the scripts, the style sheets and the images:
+
+```console
+$ webgrep -r -H -o 'FLAG{[a-z_]*}' http://localhost:8000
+localhost:8000/index.html:FLAG{html_comment}
+localhost:8000/photo.jpg_exiftool-000.txt:FLAG{exif_comment}
+localhost:8000/photo.jpg_strings-001.txt:FLAG{exif_comment}
+localhost:8000/holiday.jpg_steghide-002.txt:FLAG{hidden_with_steghide}
+localhost:8000/app.js:FLAG{in_the_script}
+localhost:8000/style.css:FLAG{css_comment}
+localhost:8000/logo.png_strings-001.txt:FLAG{after_the_end}
+```
+
+The [walkthrough](handlers.md#walkthrough) explains each of them.
 
 -----
 

@@ -13,7 +13,9 @@ nav:
   - Resource handlers: handlers.md
   - How it works: internals.md
   - Extending WebGrep: extending.md
+  - Troubleshooting: troubleshooting.md
   - Contributing: contributing.md
+  - Changelog: changelog.md
 extra:
   generator: false
   social:

@@ -10,136 +10,90 @@
 [![Coverage Status](https://raw.githubusercontent.com/dhondta/webgrep/coverage-badge/docs/coverage.svg)](https://github.com/dhondta/webgrep/actions/workflows/python-package.yml)
 [![License](https://img.shields.io/pypi/l/webgrep-tool.svg)](https://pypi.python.org/pypi/webgrep-tool/)
 
+WebGrep searches for a pattern in a Web page **and in what the page loads**: scripts, style sheets and images. It relies on the well-known [`grep`](https://linux.die.net/man/1/grep) tool and supports most of its options, but first makes the resources greppable: it beautifies JavaScript, unminifies CSS and extracts the text, metadata and hidden data of images.
 
-This self-contained tool relies on the well-known [`grep`](https://linux.die.net/man/1/grep) tool for grepping Web pages. It binds nearly every option of the original tool and also provides additional features like deobfuscating Javascript or appyling OCR on images before grepping downloaded resources.
+It is handy for CTF challenges, Web application assessments, or simply for finding where something comes from in a page.
+
+## :floppy_disk: Installation
 
 ```session
 $ pip install webgrep-tool
 ```
 
-## :fast_forward:  Quick Start
+:warning: The package is `webgrep-tool`, not `webgrep`, which is another project.
 
-1. Help
+The image handlers rely on optional tools ; those that are missing are skipped with a warning:
 
- ```session
- $ webgrep --help
-usage: webgrep [OPTION]... PATTERN [URL]...
+```session
+$ sudo apt-get install libimage-exiftool-perl steghide binutils tesseract-ocr
+```
 
-Search for PATTERN in each input URL and its related resources (images, scripts and style sheets).
-By default,
- - resources are NOT downloaded
- - response HTTP headers are NOT included in grepping ; use '--include-headers'
- - PATTERN is a basic regular expression (BRE) ; use '-E' for extended (ERE)
-Important note: webgrep does not handle recursion (in other words, it does not spider additional web pages).
-Examples:
-  webgrep example http://www.example.com     # will only grep on HTML code
-  webgrep -r example http://www.example.com  # will only grep on LOCAL images, ...
-  webgrep -R example http://www.example.com  # will only grep on ALL images, ...
+## :fast_forward: Quick Start
 
-Regexp selection and interpretation:
-  -e REGEXP, --regexp REGEXP
-                        use PATTERN for matching
-  -f FILE, --file FILE  obtain PATTERN from FILE
-  -E, --extended-regexp
-                        PATTERN is an extended regular expression (ERE)
-  -F, --fixed-strings   PATTERN is a set of newline-separated fixed strings
-  -G, --basic-regexp    PATTERN is a basic regular expression (BRE)
-  -P, --perl-regexp     PATTERN is a Perl regular expression
-  -i, --ignore-case     ignore case distinctions
-  -w, --word-regexp     force PATTERN to match only whole words
-  -x, --line-regexp     force PATTERN to match only whole lines
-  -z, --null-data       a data line ends in 0 byte, not newline
+Search in the page only, like `curl ... | grep ...` would do:
 
-Miscellaneous:
-  -s, --no-messages     suppress error messages
-  -v, --invert-match    select non-matching lines
-  -V, --version         print version information and exit
-  --help                display this help and exit
-  --verbose             verbose mode
-  --keep-files          keep temporary files in the temporary directory
-  --temp-dir TMP        define the temporary directory (default: a new private one)
+```session
+$ webgrep FLAG http://localhost:8000
+<!-- TODO: remove FLAG{html_comment} -->
+```
 
-Output control:
-  -m NUM, --max-count NUM
-                        stop after NUM matches
-  -b, --byte-offset     print the byte offset with output lines
-  -n, --line-number     print line number with output lines
-  --line-buffered       flush output on every line
-  -H, --with-filename   print the file name for each match
-  -h, --no-filename     suppress the file name prefix on output
-  --label LABEL         use LABEL as the standard input filename prefix
-  -o, --only-matching   show only the part of a line matching PATTERN
-  -q, --quiet, --silent
-                        suppress all normal output
-  --binary-files TYPE   assume that binary files are TYPE;
-                        TYPE is 'binary', 'text', or 'without-match'
-  -a, --text            equivalent to --binary-files=text
-  -I                    equivalent to --binary-files=without-match
-  -L, --files-without-match
-                        print only names of FILEs containing no match
-  -l, --files-with-matches
-                        print only names of FILEs containing matches
-  -c, --count           print only a count of matching lines per FILE
-  --color WHEN, --colour WHEN
-                        color the matches ;
-                        WHEN is 'always', 'never', or 'auto' (default, only on a terminal)
-  -T, --initial-tab     make tabs line up (if needed)
-  -Z, --null            print 0 byte after FILE name
+Also search in its resources (`-r`), showing where each match comes from (`-H`) and only the match (`-o`):
 
-Context control:
-  -B NUM, --before-context NUM
-                        print NUM lines of leading context
-  -A NUM, --after-context NUM
-                        print NUM lines of trailing context
-  -C NUM, --context NUM
-                        print NUM lines of output context
+```session
+$ webgrep -r -H -o 'FLAG{[a-z_]*}' http://localhost:8000
+localhost:8000/index.html:FLAG{html_comment}
+localhost:8000/photo.jpg_exiftool-000.txt:FLAG{exif_comment}
+localhost:8000/photo.jpg_strings-001.txt:FLAG{exif_comment}
+localhost:8000/holiday.jpg_steghide-002.txt:FLAG{hidden_with_steghide}
+localhost:8000/app.js:FLAG{in_the_script}
+localhost:8000/style.css:FLAG{css_comment}
+localhost:8000/logo.png_strings-001.txt:FLAG{after_the_end}
+```
 
-Web options:
-  -r, --local-resources
-                        also grep local resources (same-origin)
-  -R, --all-resources   also grep all resources (even non-same-origin)
-  --include-headers     also grep HTTP headers
-  --cookie COOKIE       use a session cookie in the HTTP headers (same-origin only)
-  --referer REFERER     provide the referer in the HTTP headers
-  -k, --insecure        do not verify TLS certificates
-  --timeout SECONDS     give up when a server does not respond for this time (default: 30)
+See the [walkthrough](https://webgrep.readthedocs.io/en/latest/handlers.html#walkthrough) for how each of these flags is hidden and found.
 
-Proxy settings (by default, system proxy settings are used):
-  -d, --disable-proxy   manually disable proxy
-  --http-proxy HTTP     manually set the HTTP proxy
-  --https-proxy HTTPS   manually set the HTTPS proxy
+## :mag: Options
 
-Please report bugs on GitHub: https://github.com/dhondta/webgrep/issues/new
+In addition to the ones of `grep` (`-i`, `-E`, `-o`, `-H`, `-c`, `-A`, `-f`, ...):
 
- ```
- 
-2. Example
+Option | Description
+--- | ---
+`-r` | also search in the resources of the **same origin** (scheme, host and port)
+`-R` | also search in **all** the resources, including those of other sites
+`--include-headers` | also search in the HTTP response headers
+`--cookie`, `--referer` | set these request headers ; the cookie is only sent to the origin of the given URL
+`--keep-files` | keep the downloaded files, for searching for another pattern without downloading again
+`-k` | do not verify TLS certificates
+`--timeout` | time to wait for a server that does not respond
+`-d`, `--http-proxy`, `--https-proxy` | ignore or set the proxy
 
- ```session
- $ webgrep -R Welcome https://github.com
-       Welcome home, <br>developers
- 
- ```
+The exit code is the one of `grep`: `0` for a match, `1` for no match and `2` for an error. WebGrep does not crawl: it does not follow the links to other pages.
 
+See `webgrep --help` or the [documentation](https://webgrep.readthedocs.io/en/latest/cli/webgrep.html) for all the options, with examples.
 
-## :pushpin: Resource *Handlers*
+## :pushpin: Resource Handlers
 
-**Definitions**:
-- *Resource* (what is being processed):  Web page, images, Javascript, CSS
-- *Handler* (how a resource is processed): CSS unminifying, OCR, deobfuscation, EXIF data retrieval, ...
+Resource | What is done | With
+--- | --- | ---
+Web page | inline scripts and styles are extracted and handled like the ones below | -
+Script | beautifying and deobfuscation | `jsbeautifier`
+Style sheet | unminifying ; the images it refers to are also handled | -
+Image | EXIF metadata | `exiftool`
+Image | printable strings | `strings`
+Image | steganography, with an empty passphrase | `steghide`
+Image | OCR | `tesseract`
 
-The handlers are defined in the `HANDLERS SECTION` of [`src/webgrep/__main__.py`](https://github.com/dhondta/webgrep/blob/main/src/webgrep/__main__.py) (see [Extending WebGrep](https://webgrep.readthedocs.io/en/latest/extending.html)). Currently available handlers :
-1. Images
-  - EXIF: using `exiftool`
-  - Steganography: using `steghide` (with a blank password)
-  - Strings: using `strings`
-  - OCR: using `tesseract`
-2. Scripts
-  - Javascript beautifying and deobfuscation: using `jsbeautifier`
-3. Styles
-  - Unminifying: using regular expressions
+Adding a handler takes a function and a line in a dictionary: see [Extending WebGrep](https://webgrep.readthedocs.io/en/latest/extending.html).
 
-Note: images found in the CSS files are also processed.
+## :books: Documentation
+
+- [Command-line tool](https://webgrep.readthedocs.io/en/latest/cli/webgrep.html): options, examples, exit codes, proxies and local files
+- [Resource handlers](https://webgrep.readthedocs.io/en/latest/handlers.html): what is found in each type of resource
+- [Troubleshooting](https://webgrep.readthedocs.io/en/latest/troubleshooting.html): why a pattern is not found, common errors and limitations
+- [Changelog](https://webgrep.readthedocs.io/en/latest/changelog.html)
+- [Contributing](https://webgrep.readthedocs.io/en/latest/contributing.html): contributions are welcome, especially new handlers
+
+Please report vulnerabilities [privately](https://github.com/dhondta/webgrep/blob/main/SECURITY.md), not in public issues.
 
 
 <p align="center"><a href="#"><img src="https://img.shields.io/badge/Back%20to%20top--lightgrey?style=social" alt="Back to top" height="20"/></a></p>
