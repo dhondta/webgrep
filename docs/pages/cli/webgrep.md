@@ -17,6 +17,7 @@ The options are the ones of `grep`, except for these:
 | `-k`                                  | do not verify TLS certificates                                                             |
 | `--timeout`                           | time to wait for a server that does not respond, in seconds                                |
 | `--max-time`, `--max-size`            | limits for the download of each resource, in seconds and in megabytes                      |
+| `--handler-time`                      | limit for each [handler](../handlers.md) on each resource, in seconds                      |
 | `-d`, `--http-proxy`, `--https-proxy` | ignore or set the [proxy](#proxy)                                                          |
 | `--keep-files`, `--temp-dir`          | keep the downloaded files for another search, and choose where                             |
 | `--verbose`                           | show the requests, the handlers and the `grep` commands                                    |
@@ -223,6 +224,8 @@ Web options:
   --referer REFERER     provide the referer in the HTTP headers
   -k, --insecure        do not verify TLS certificates
   --timeout SECONDS     give up when a server does not respond for this time (default: 30)
+  --handler-time SECONDS
+                        stop a handler (e.g. OCR) on a resource after this time (default: 60)
   --max-time SECONDS    give up on a resource not downloaded after this time (default: 300)
   --max-size MB         give up on a resource larger than this size (default: 100)
 

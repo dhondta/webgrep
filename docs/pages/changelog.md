@@ -25,8 +25,9 @@ Only the main changes are listed. See the [commits](https://github.com/dhondta/w
 - Comments, strings and embedded images are kept intact in minified style sheets.
 - A resource used several times in a page is only processed once.
 - More scripts are recognized (e.g. `application/x-javascript`), and so are images served with a generic type.
+- Handlers have a time limit, and the start is faster.
 - URLs that only differ by their query are handled separately.
-- New options: `--timeout`, `--max-time`, `--max-size` and `--color`. `-f` supports relative paths and the standard input.
+- New options: `--timeout`, `--max-time`, `--max-size`, `--handler-time` and `--color`. `-f` supports relative paths and the standard input.
 - Options can be given between the pattern and the URLs, and several URLs with `-e` or `-f`.
 
 ## 1.22

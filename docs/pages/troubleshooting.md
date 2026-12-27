@@ -28,7 +28,7 @@ Start with `--verbose`: it shows each request, the type given to each resource, 
 | `Failed to get ... (403 - ...)`            | The page may need a session: use `--cookie`.                                           |
 | `Read timed out`                           | The server did not respond in time: raise `--timeout`.                                 |
 | `temporary folder ... is owned by another user` | For safety, such a folder is refused: use another one with `--temp-dir`.          |
-| `not completed after ... seconds`          | The download took too long: raise `--max-time`.                                        |
+| `not completed after ... seconds`          | The download or, if a handler failed, the handler took too long: raise `--max-time` or `--handler-time`. |
 | `larger than ... MB`                       | The resource is too large: raise `--max-size`.                                         |
 | `grep: ...: binary file matches`           | The resource is binary: use `-a` to output the matching lines.                         |
 

@@ -18,10 +18,10 @@ import signal
 import sys
 import tempfile
 import urllib3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from email.message import Message
 from os.path import basename, commonpath, dirname, exists, isdir, isfile, join, lexists, realpath, splitext
-from subprocess import call, Popen, PIPE, STDOUT
+from subprocess import run, DEVNULL, PIPE, Popen
 from urllib.parse import unquote_to_bytes, urldefrag, urlparse, urljoin
 from urllib.request import url2pathname
 
@@ -48,6 +48,7 @@ Examples:
 # -------------------- CONSTANTS SECTION --------------------
 TIMEOUT = 30    # seconds without any data
 MAX_TIME = 300  # seconds per download
+HANDLER_TIME = 60  # seconds per handler and resource
 MAX_SIZE = 100  # megabytes per download
 # MIME types of the local files that are handled, in addition to images
 LOCAL_TYPES = ["text/html", "text/css", "text/javascript", "application/javascript"]
@@ -65,7 +66,6 @@ CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
 CSS_TOKEN_REGEX = re.compile(rb"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|"""
                              rb"""url\((?!\s*["'])[^)]*(?:\)|\Z)|\{\s*|;[\s}]*|\}[\s}]*""", re.S | re.I)
 DATE_FORMAT = '%H:%M:%S'
-DEVNULL = open(os.devnull, 'w')
 DATA_NAME = '{}-{:>03}.{}'
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(message)s'
 CACHE_FILE = "cache.json"
@@ -86,7 +86,12 @@ PATTERN_FILE = ".patterns"
 # Handlers are automatically set as attributes in 'args'
 b = lambda c: c if isinstance(c, bytes) else bytes(c, 'utf-8')
 s = lambda c: c.decode("utf-8") if isinstance(c, bytes) else c
-get_cmd = lambda t: lambda r: Popen([t, r.rel_fn], stdout=PIPE, stderr=DEVNULL, cwd=args.tmp).communicate()[0]
+get_cmd = lambda t: lambda r: run_tool(t, r.rel_fn).stdout
+
+def run_tool(*cmd):
+    """ Run a tool in the temporary folder. Unlike with Popen, it is killed if the handler reaches its time limit. """
+    return run(cmd, stdin=DEVNULL, stdout=PIPE, stderr=PIPE, cwd=args.tmp)
+
 
 def css_unminifier(res, indent=2, maxlen=256):
     """ Minimalistic CSS unminifying function. """
@@ -131,6 +136,7 @@ def inline_items(tag, rtype=None, attrs=None):
                 item.decompose()
                 res.grep().handle()
         return b(str(page.soup))
+    _inline_items.time_limited = False  # it also processes other resources, which have their own limits
     return _inline_items
 
 
@@ -138,11 +144,9 @@ def steghide(res):
     """ Steghide handler for applying steganography on images (only trying an empty passphrase). """
     if res.type != "image":
         return
-    tmp_file = join(args.tmp, "steghide-extracted-text")
-    cmd = ['steghide', 'extract', '-sf', res.abs_fn, '-p', "", '-f', '-xf', tmp_file]
-    p = Popen(cmd, stdout=PIPE, stderr=PIPE)
-    _, output = p.communicate()
-    if b(tmp_file) in output:
+    tmp_file = join(realpath(args.tmp), "steghide-extracted-text")
+    cmd = ['steghide', 'extract', '-sf', res.rel_fn, '-p', "", '-f', '-xf', tmp_file]
+    if b(tmp_file) in run_tool(*cmd).stderr:
         with open(tmp_file, 'rb') as f:
             content = f.read()
         os.remove(tmp_file)
@@ -157,8 +161,13 @@ def tesseract(res):
         return
     output = []
     for i in range(3,11):
-        cmd = ['tesseract', res.rel_fn, 'stdout', '--psm', str(i)]
-        result = Popen(cmd, stdout=PIPE, stderr=DEVNULL, cwd=args.tmp).communicate()[0].strip()
+        try:
+            result = run_tool('tesseract', res.rel_fn, 'stdout', '--psm', str(i)).stdout.strip()
+        except LimitExceeded as e:
+            if not output:
+                raise
+            logger.warning("Partial OCR on {} ({})".format(res.rel_fn, e))
+            break
         if len(result) > 0:
             for line in result.split(b('\n')):
                 if line not in output:
@@ -233,7 +242,8 @@ def run_handler(name, handler, res, default):
     :return: resulting content
     """
     try:
-        content = handler(res)
+        with time_limit(args.handler_time) if getattr(handler, "time_limited", True) else nullcontext():
+            content = handler(res)
         return default if content is None else content
     except Exception as e:
         logger.error("{} failed on {} ({})".format(name, res.rel_fn, e))
@@ -272,13 +282,11 @@ def __installed(item, itype, message=None):
     :return: True if the item is installed, False otherwise.
     """
     if itype == 'binary':
-        try:
-            call([item, '--help'], stdout=DEVNULL, stderr=STDOUT)
+        if shutil.which(item):
             return True
-        except OSError:
-            if message is not None:
-                logger.warning(message)
-            return False
+        if message is not None:
+            logger.warning(message)
+        return False
     elif itype == 'module':
         try:
             globals()[item] = __import__(item)
@@ -1048,6 +1056,8 @@ def main():
     web.add_argument("-k", "--insecure", action="store_true", help="do not verify TLS certificates")
     web.add_argument("--timeout", metavar="SECONDS", type=positive_float, default=TIMEOUT,
                      help="give up when a server does not respond for this time (default: {})".format(TIMEOUT))
+    web.add_argument("--handler-time", metavar="SECONDS", type=positive_float, default=HANDLER_TIME,
+                     help="stop a handler (e.g. OCR) on a resource after this time (default: {})".format(HANDLER_TIME))
     web.add_argument("--max-time", metavar="SECONDS", type=positive_float, default=MAX_TIME,
                      help="give up on a resource not downloaded after this time (default: {})".format(MAX_TIME))
     web.add_argument("--max-size", metavar="MB", type=positive_float, default=MAX_SIZE,

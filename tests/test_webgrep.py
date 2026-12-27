@@ -16,8 +16,8 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import (IMAGE_TOOLS, css_unminifier, decode_text, free_path, get_origin, main, neutralize,
-                              prepare_temp_dir, safe_path)
+from webgrep.__main__ import (IMAGE_TOOLS, LimitExceeded, css_unminifier, decode_text, free_path, get_origin,
+                              main, neutralize, prepare_temp_dir, run_tool, safe_path, tesseract)
 
 
 # 1x1 transparent PNG
@@ -867,3 +867,27 @@ def test_image_recognition(web, monkeypatch, capsys, tmp_path, content_type, con
     monkeypatch.setitem(IMAGE_TOOLS, "raw", ("function", lambda r: seen.append(open(r.abs_fn, "rb").read()), None))
     run(monkeypatch, capsys, tmp_path, "FLAG", web({"/a": (content_type, content)}) + "/a")
     assert seen == [content] * is_image
+
+
+def test_handler_time(web, monkeypatch, capsys, tmp_path):
+    pid = tmp_path / "pid"
+    monkeypatch.setitem(IMAGE_TOOLS, "slow", ("function", lambda r: run_tool("sh", "-c", "echo $$ > '{}'; exec sleep 30"
+                                                                             .format(pid)).stdout, None))
+    url = web({"/": ("text/html", '<img src="a.png"><script src="last.js"></script>'), "/a.png": ("image/png", PNG),
+               **LAST})
+    start = time.monotonic()
+    code, out = run(monkeypatch, capsys, tmp_path, "--handler-time", "1", "-r", "FLAG", url)
+    assert time.monotonic() - start < 15
+    assert code == 0
+    assert "FLAG-LAST" in out
+    with pytest.raises(ProcessLookupError):  # the tool is killed
+        os.kill(int(pid.read_text()), 0)
+
+
+def test_partial_ocr(monkeypatch):
+    def fake_tool(*cmd):
+        if cmd[-1] == "4":
+            raise LimitExceeded("limit")
+        return types.SimpleNamespace(stdout=b"FLAG\n")
+    monkeypatch.setattr("webgrep.__main__.run_tool", fake_tool)
+    assert tesseract(types.SimpleNamespace(type="image", rel_fn="a.png")) == b"FLAG"

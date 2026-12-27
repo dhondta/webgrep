@@ -27,7 +27,8 @@ It returns the new content, as bytes or text, or `None` if it does not apply: a 
 The following helpers are available:
 
 - `b(content)` and `s(content)`: conversion to bytes and to text (UTF-8).
-- `get_cmd("tool")`: handler that runs `tool FILE` in the temporary folder and returns its standard output. For other arguments, write a function, like `steghide` and `tesseract`.
+- `get_cmd("tool")`: handler that runs `tool FILE` in the temporary folder and returns its standard output. For other arguments, write a function that calls `run_tool`, like `steghide` and `tesseract`.
+- `run_tool("tool", "argument", ...)`: runs a tool in the temporary folder and returns its result, with the `stdout`, `stderr` and `returncode` attributes. The tool is killed when the time limit of the handler (`--handler-time`) is reached.
 
 -----
 
@@ -46,7 +47,7 @@ The related constant is a dictionary with the following structure:
 
 The following types are valid:
 
-- `binary`: a call to the help/usage message of the binary is performed to check for its existence ; if it fails, the *unavailability error message* is displayed.
+- `binary`: the binary is searched in the `PATH` ; if it does not exist, the *unavailability error message* is displayed.
 - `function`: no check ; the function is to be embedded in WebGrep's code (as no check is performed, the *unavailability error message* can simply be `None`).
 - `module`: an import is performed to check for its existence ; if it fails, the *unavailability error message* is displayed.
 
@@ -104,7 +105,7 @@ The *triggering function* has to take a `Resource` instance in input and to retu
     ```
 
 !!! warning "Running external tools"
-    Pass the command as a list of arguments, never through a shell (`shell=True`): the file names are derived from URLs that the Web page controls.
+    Use `get_cmd` or `run_tool`, never a shell (`shell=True`): the file names are derived from URLs that the Web page controls.
 
 -----
 
