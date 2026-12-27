@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from email.message import Message
 from os.path import basename, commonpath, dirname, exists, isdir, isfile, join, lexists, realpath, splitext
 from subprocess import call, Popen, PIPE, STDOUT
-from urllib.parse import unquote_to_bytes, urlparse, urljoin
+from urllib.parse import unquote_to_bytes, urldefrag, urlparse, urljoin
 from urllib.request import url2pathname
 
 from .__info__ import __author__, __copyright__, __repository__, __version__
@@ -193,7 +193,7 @@ class LimitExceeded(Exception):
 
 @contextmanager
 def time_limit(seconds):
-    """ Limit the time spent in a block of code, wherever it is blocked. This relies on SIGALRM, hence it cannot be nested.
+    """ Limit the time spent in a block of code, wherever it is blocked. As it relies on SIGALRM, it cannot be nested.
 
     :param seconds: maximum duration
     """
@@ -692,6 +692,13 @@ class Resource(object):
             if urlparse(target).scheme not in ["http", "https", "data"] + ["file"] * self.base.startswith("file:"):
                 logger.debug("> Skipping {}".format(target))
                 return
+            # process each resource once per page, even if it is used several times
+            if not target.startswith("data:"):
+                target = urldefrag(target).url
+            if target in args.seen:
+                logger.debug("> Already processed {}".format(target))
+                return
+            args.seen.add(target)
             with Resource(target, self) as res:
                 res.grep().handle()
         except Exception as e:
@@ -1108,6 +1115,7 @@ def main():
             if url in done:
                 continue
             done.append(url)
+            args.seen = {urldefrag(url).url}
             #  if --keep-files is used and the URL is in the cache, use it
             if args.cache and url in args.cache:
                 logger.debug("Using cache for page {} and its associated resources".format(url))

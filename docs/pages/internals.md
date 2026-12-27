@@ -26,6 +26,8 @@ This then implies two processes:
 
 Thanks to the first process, **Create**, the resource is downloaded or loaded from cache, preprocessed and then grepped before giving the hand to the second process. In the *Create* process, *Preprocessors* are functions that transform the content of the resource before it is grepped. It makes the grepping process more consistent as, for example, if an obfuscated minified JavaScript is grepped on a given keyword, it is less likely to find matches or, if so, due to the minification, it returns the entire script.
 
+A resource that is used several times in a page is only processed once.
+
 Thanks to the second process, **Handle**, the recursion is achieved as, after having been grepped, the content of the resource is parsed for discovering new resources and handling them one at a time.
 
 -----

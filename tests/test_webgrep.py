@@ -830,3 +830,18 @@ def test_max_size(web, monkeypatch, capsys, tmp_path):
     assert "FLAG-LAST" in out and "FLAG-BIG" not in out
     assert not list((tmp_path / "webgrep").glob("*/big*"))
     assert "FLAG-BIG" in run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)[1]
+
+
+def test_repeated_resource(web, monkeypatch, capsys, tmp_path):
+    seen = []
+
+    def script():
+        seen.append(1)
+        return "text/javascript", 'var a="FLAG";'
+    page = ("text/html", '<script src="a.js"></script><script src="/a.js"></script><script src="a.js#x"></script>')
+    url = web({"/": page, "/other": page, "/a.js": script})
+    out = run(monkeypatch, capsys, tmp_path, "-r", "-o", "FLAG", url)[1]
+    assert (len(seen), out) == (1, "FLAG\n")
+    # but it is processed for each requested page
+    run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url, url + "/other")
+    assert len(seen) == 3
