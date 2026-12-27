@@ -66,6 +66,7 @@ CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
 #  unterminated, they extend to the end (of the line for strings), which also keeps the matching time linear
 CSS_TOKEN_REGEX = re.compile(rb"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|"""
                              rb"""url\((?!\s*["'])[^)]*(?:\)|\Z)|\{\s*|;[\s}]*|\}[\s}]*""", re.S | re.I)
+SOURCEMAP_REGEX = re.compile(rb"[#@]\s?sourceMappingURL=([^\s*\"']+)")
 DATE_FORMAT = '%H:%M:%S'
 DATA_NAME = '{}-{:>03}.{}'
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(message)s'
@@ -141,6 +142,22 @@ def inline_items(tag, rtype=None, attrs=None):
     return _inline_items
 
 
+def extract_sources(res):
+    """ Get the original source files from a source map. """
+    text, output = s(res.content), []
+    if text.startswith(")]}"):  # protection against cross-site script inclusion
+        text = text.partition("\n")[2]
+    data = json.loads(text)
+    # a map is either made of sources or of sections, each with its own map
+    for smap in [data] + [section.get('map', {}) for section in data.get('sections', [])]:
+        contents = smap.get('sourcesContent') or []
+        for i, name in enumerate(smap.get('sources', [])):
+            output.append("/* {} */".format(name))
+            if i < len(contents) and contents[i]:
+                output.append(contents[i])
+    return "\n".join(output) + "\n"
+
+
 def steghide(res):
     """ Steghide handler for applying steganography on images (only trying an empty passphrase). """
     if res.type != "image":
@@ -176,7 +193,7 @@ def tesseract(res):
     return b('\n').join(output)
 
 
-RESOURCE_TYPES = ['page', 'image', 'script', 'style', 'pdf']
+RESOURCE_TYPES = ['page', 'image', 'script', 'style', 'pdf', 'sourcemap']
 IMAGE_TOOLS = {
     "exiftool": ('binary', get_cmd("exiftool"), "Binary required for getting metadata from images and PDF ;\n consider "
                  "running 'sudo apt-get install libimage-exiftool-perl'"),
@@ -197,6 +214,9 @@ PDF_TOOLS = {
 PAGE_PREPROCESSORS = {
     "inline-script": ('function', inline_items("script", attrs={'src': False}), None),
     "inline-style":  ('function', inline_items("style"), None),
+}
+SOURCEMAP_PREPROCESSORS = {
+    "sources": ('function', extract_sources, None),
 }
 SCRIPT_PREPROCESSORS = {
     "jsbeautifier": ('module', lambda r: b(jsbeautifier.beautify(s(r.content))), "Python library required for "
@@ -699,8 +719,9 @@ class Resource(object):
                'DNT': "1",
                'Upgrade-Insecure-Requests': "1"}
 
-    def __init__(self, rurl, parent=None):
+    def __init__(self, rurl, parent=None, rtype=None):
         self.url = rurl
+        self._rtype = rtype  # known from the parent, whatever the Content-Type
         self.parent = parent
         self.path = rurl  # URL from which the relative links are resolved
         parsed = urlparse(rurl)
@@ -799,7 +820,7 @@ class Resource(object):
         if commonpath([tmp, realpath(self.abs_fn)]) != tmp:
             raise ValueError("{} is outside of the temporary folder".format(self.abs_fn))
 
-    def _follow(self, link):
+    def _follow(self, link, rtype=None):
         """ Grep and handle a resource that this one refers to. A failure is reported, but does not prevent the other
          resources from being processed. """
         try:
@@ -815,7 +836,7 @@ class Resource(object):
                 logger.debug("> Already processed {}".format(target))
                 return
             args.seen.add(target)
-            with Resource(target, self) as res:
+            with Resource(target, self, rtype) as res:
                 res.grep().handle()
         except Exception as e:
             logger.error("Failed to process {} ({})".format(link[:200], e))
@@ -823,7 +844,7 @@ class Resource(object):
 
     def _is_text(self):
         """ Check whether the downloaded content is text, as binary content must be kept as is. """
-        if self.type in ["page", "script", "style"] or self._charset():
+        if self.type in ["page", "script", "style", "sourcemap"] or self._charset():
             return True
         if self.type == "undefined":  # no Content-Type, e.g. with a local file
             return self.content.startswith(tuple(bom for bom, _ in BOMS)) or b"\0" not in self.content
@@ -855,8 +876,8 @@ class Resource(object):
     def _load_embedded(self):
         """ Handle the scripts and style sheets of data URLs like the other ones. """
         header, content = getattr(self, "_embedded", ("", b""))
-        rtype = get_type(header)
-        if self._error or rtype not in ["script", "style", "pdf"]:
+        rtype = self._rtype or get_type(header)
+        if self._error or rtype not in ["script", "style", "pdf", "sourcemap"]:
             return
         self.type = rtype
         if rtype == "pdf":
@@ -874,9 +895,9 @@ class Resource(object):
         # NB: a response with an error status is considered as false
         mime = self.response.headers.get('Content-Type') if hasattr(self, "response") else None
         if not mime:
-            self.type = "undefined"
+            self.type = self._rtype or "undefined"
             return
-        self.type = get_type(mime, splitext(urlparse(self.url).path)[1].lower())
+        self.type = self._rtype or get_type(mime, splitext(urlparse(self.url).path)[1].lower())
         logger.debug("> Resource type set to '{}'".format(self.type))
 
     def download(self):
@@ -1029,6 +1050,11 @@ class Resource(object):
             for link in style_links(self.content):
                 self._follow(link)
 
+        if args.source_maps and self.type in ["script", "style"]:
+            links = SOURCEMAP_REGEX.findall(self.content)[-1:]  # only the last one is valid
+            for link in links:
+                self._follow(link.decode("utf-8", "replace"), "sourcemap")
+
     def preprocess(self):
         """ Preprocess the resource according to its type. """
         attr = '{}_preprocessors'.format(self.type)
@@ -1163,6 +1189,8 @@ def main():
     web.add_argument("--preprocess", metavar="WHEN", choices=["yes", "no", "both"], default="yes",
                      help="grep the scripts and style sheets once made readable ('yes', default),\n"
                      "as downloaded ('no', faster) or in both forms ('both')")
+    web.add_argument("--source-maps", action="store_true",
+                     help="also grep the original sources given by the source maps of scripts and style sheets")
     web.add_argument("--include-headers", dest="inc_headers", action="store_true", help="also grep HTTP headers")
     web.add_argument("--include-errors", dest="inc_errors", action="store_true",
                      help="also grep the content of HTTP error pages (e.g. 404)")

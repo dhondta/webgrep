@@ -1,6 +1,7 @@
 # -*- coding: UTF-8 -*-
 import base64
 import functools
+import json
 import os
 import re
 import shutil
@@ -17,8 +18,9 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import (IMAGE_TOOLS, LimitExceeded, css_unminifier, decode_text, free_path, get_origin,
-                              main, neutralize, parse_srcset, prepare_temp_dir, run_tool, safe_path, tesseract)
+from webgrep.__main__ import (IMAGE_TOOLS, LimitExceeded, css_unminifier, decode_text, extract_sources, free_path,
+                              get_origin, main, neutralize, parse_srcset, prepare_temp_dir, run_tool, safe_path,
+                              tesseract)
 
 
 # 1x1 transparent PNG
@@ -995,3 +997,28 @@ def test_missing_tool_warning_once(site, monkeypatch, capsys, tmp_path):
     with pytest.raises(SystemExit):
         main()
     assert capsys.readouterr().err.count("libimage-exiftool-perl") == 1
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_source_maps(web, monkeypatch, capsys, tmp_path, embedded):
+    smap = json.dumps({"version": 3, "sources": ["src/a.ts", "src/b.ts"], "mappings": "",
+                       "sourcesContent": ["// FLAG-COMMENT\nlet a = 1;", None]})
+    link = "data:application/json;base64," + base64.b64encode(smap.encode()).decode() if embedded else "a.js.map"
+    seen = []
+    url = web({"/": ("text/html", '<script src="js/a.js"></script>'),
+               "/js/a.js": ("text/javascript", "var a=1;\n//# sourceMappingURL=" + link),
+               "/js/a.js.map": lambda: seen.append(1) or ("application/octet-stream", ")]}'\n" + smap)})
+    assert run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url) == (1, "")
+    assert seen == []
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "--source-maps", "-E", "FLAG|b\\.ts", url)
+    assert (code, out) == (0, "// FLAG-COMMENT\n/* src/b.ts */\n")
+
+
+def test_extract_sources_from_sections():
+    smap = {"sections": [{"map": {"sources": ["a"], "sourcesContent": ["A"]}}, {"map": {"sources": ["b"]}}]}
+    assert extract_sources(types.SimpleNamespace(content=json.dumps(smap).encode())) == "/* a */\nA\n/* b */\n"
+
+
+def test_bad_source_map(web, monkeypatch, capsys, tmp_path):
+    url = web({"/a.js": ("text/javascript", 'var a="FLAG";\n//# sourceMappingURL=a.map'), "/a.map": ("text/html", "x")})
+    assert run(monkeypatch, capsys, tmp_path, "-r", "--source-maps", "-o", "FLAG", url + "/a.js") == (0, "FLAG\n")
