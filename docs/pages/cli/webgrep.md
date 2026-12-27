@@ -35,6 +35,9 @@ $ webgrep [OPTION]... PATTERN [URL]...
 !!! tip "Re-grepping without downloading again"
     With `--keep-files`, the downloaded resources are kept in the temporary folder (`/tmp/webgrep-<uid>` by default, where `<uid>` is your user ID) with a cache, so that a next run with `--keep-files` greps them for another pattern without downloading them again. A folder that belongs to another user, or that any user can write to, is refused.
 
+!!! warning "TLS certificates"
+    TLS certificates are verified by default. A resource whose certificate is not valid is reported and skipped. To trust a private certificate authority, set `REQUESTS_CA_BUNDLE` to its certificate file. With `-k` (`--insecure`), certificates are not verified: anyone on the network path can then read the requests, including the cookie given with `--cookie`, and alter the responses.
+
 ## Options
 
 ```console
@@ -114,6 +117,7 @@ Web options:
   --include-headers     also grep HTTP headers
   --cookie COOKIE       use a session cookie in the HTTP headers
   --referer REFERER     provide the referer in the HTTP headers
+  -k, --insecure        do not verify TLS certificates
 
 Proxy settings (by default, system proxy settings are used):
   -d, --disable-proxy   manually disable proxy

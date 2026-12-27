@@ -25,7 +25,6 @@ from urllib.request import getproxies, url2pathname
 from .__info__ import __author__, __copyright__, __repository__, __version__
 
 # disable annoying requests warnings
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 logging.getLogger("requests").setLevel(logging.CRITICAL)
 logger = logging.getLogger()
 
@@ -411,6 +410,7 @@ class Resource(object):
         self.netloc = parsed.netloc
         self._download = True
         self._error = False
+        self.tls_error = False
         self._raw_data = 0
         self._main = parent is None or parsed.scheme == "data"
         self._same_origin = parent is None or self.base == parent.base or parsed.scheme == 'data'  # i.e. embedded image
@@ -477,7 +477,7 @@ class Resource(object):
             logger.debug("> Registering '{}' to cache".format(self.rel_fn))
             if not hasattr(self, "type"):
                 self._update_type()
-            if self.type != "undefined":
+            if self.type not in ["undefined", "failure"]:
                 args.cache.setdefault(url, {})
                 args.cache[url][self.rel_fn] = self.type
 
@@ -514,6 +514,18 @@ class Resource(object):
         else:
             return self.download()
 
+    def _send(self, req):
+        """ Send a prepared request, falling back to no proxy if the proxy fails. """
+        try:
+            return session.send(req, proxies=PROXIES if args.proxy else {}, verify=args.verify, stream=True)
+        except requests.exceptions.ProxyError:
+            if not PROXIES:  # proxy already disabled, just throw the exception
+                raise
+            # try next requests disabling the proxy
+            logger.debug("Disabling proxy settings")
+            globals()['PROXIES'] = {}
+            return session.send(req, proxies={}, verify=args.verify, stream=True)
+
     def _update_type(self):
         """ Update resource type based on HTTP response content type. """
         if self._error:
@@ -548,15 +560,14 @@ class Resource(object):
         self.headers.update(args.headers)
         req = requests.Request('GET', self.url, headers=self.headers).prepare()
         try:
-            resp = session.send(req, proxies=PROXIES if args.proxy else {}, verify=False, stream=True)
-        except requests.exceptions.ProxyError as e:
-            if bool(PROXIES):
-                # try next requests disabling the proxy
-                logger.debug("Disabling proxy settings")
-                globals()['PROXIES'] = {}
-                resp = session.send(req, proxies=PROXIES if args.proxy else {}, verify=False, stream=True)
-            else: # proxy already disabled, just throw the exception
-                raise e
+            resp = self._send(req)
+        except requests.exceptions.SSLError as e:
+            # only skip this resource, so that the others are still grepped
+            logger.error("Failed to get {} (TLS error: {}) ; use '-k' to skip certificate verification"
+                         .format(self.url, e))
+            self._error = self.tls_error = True
+            self._update_type()
+            return self
         # attach HTTP headers if they are to be grepped
         if args.inc_headers:
             self.resp_headers = resp.headers
@@ -797,6 +808,7 @@ def main():
     web.add_argument("--include-headers", dest="inc_headers", action="store_true", help="also grep HTTP headers")
     web.add_argument("--cookie", action=GetHeader, help="use a session cookie in the HTTP headers")
     web.add_argument("--referer", action=GetHeader, help="provide the referer in the HTTP headers")
+    web.add_argument("-k", "--insecure", action="store_true", help="do not verify TLS certificates")
     web = parser.add_argument_group("Proxy settings (by default, system proxy settings are used)")
     web.add_argument("-d", "--disable-proxy", dest="proxy", action="store_false", help="manually disable proxy")
     web.add_argument("--http-proxy", dest="http", action=ProxySetting, help="manually set the HTTP proxy")
@@ -820,6 +832,11 @@ def main():
             args.cache = {}
     if not hasattr(args, "headers"):
         args.headers = {}
+    # verify TLS certificates by default ; prepared requests ignore the CA bundle variables, hence reading them here
+    args.verify = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True
+    if args.insecure:
+        args.verify = False
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     # configure logging and get the root logger
     args.verbose = [logging.INFO, logging.DEBUG][args.verbose]
     logging.basicConfig(format=LOG_FORMAT, datefmt=DATE_FORMAT, level=args.verbose)
@@ -835,7 +852,7 @@ def main():
                 setattr(args, a.lower(), [(k, v[1]) for k, v in globals()[a].items() \
                                           if __installed(k, v[0], None if "-s" in (args.grep_opts or []) else v[2])])
     # running the main stuff ;
-    done = []
+    done, code = [], 0
     try:
         session = requests.Session()
         session.mount("file://", LocalFileAdapter())
@@ -857,11 +874,13 @@ def main():
             logger.debug("Downloading page {} and its associated resources".format(url))
             with Resource(url) as page:
                 page.grep().handle()
+                if page.tls_error:
+                    code = 1
     except Exception as e:
         logger.exception("Unexpected error: {}".format(str(e)))
         __exit_handler(code=1)
     # gracefully close after running the main stuff
-    __exit_handler()
+    __exit_handler(code=code)
 
 
 if __name__ == '__main__':

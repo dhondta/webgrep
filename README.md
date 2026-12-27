@@ -98,6 +98,7 @@ Web options:
   --include-headers     also grep HTTP headers
   --cookie COOKIE       use a session cookie in the HTTP headers
   --referer REFERER     provide the referer in the HTTP headers
+  -k, --insecure        do not verify TLS certificates
 
 Proxy settings (by default, system proxy settings are used):
   -d, --disable-proxy   manually disable proxy

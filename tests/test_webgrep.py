@@ -3,6 +3,9 @@ import base64
 import functools
 import os
 import re
+import shutil
+import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -283,3 +286,80 @@ def test_binary_content_unchanged(serve, monkeypatch, capsys, tmp_path):
     code, _ = run(monkeypatch, capsys, tmp_path, "--keep-files", "-a", "FLAG", url)
     assert code == 0
     assert (tmp_path / "webgrep" / url.split("/")[2] / "index.html").read_bytes() == data
+
+
+@pytest.fixture(scope="module")
+def tls_site(tmp_path_factory):
+    """ Serve a page over HTTPS with a self-signed certificate. """
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl is required for generating a certificate")
+    root = tmp_path_factory.mktemp("tls")
+    (root / "site").mkdir()
+    (root / "site" / "index.html").write_text("<html><body>FLAG-TLS</body></html>")
+    cert, key = str(root / "cert.pem"), str(root / "key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], check=True,
+                   capture_output=True)
+    requests_seen = []
+
+    class Handler(QuietHandler):
+        def do_GET(self):
+            requests_seen.append(self.path)
+            super().do_GET()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(root / "site")))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, args=(0.01, ), daemon=True).start()
+    yield "https://127.0.0.1:{}/".format(server.server_address[1]), cert, requests_seen
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def no_ca_bundle(monkeypatch):
+    for name in ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_tls_certificate_verified(tls_site, no_ca_bundle, monkeypatch, capsys, tmp_path):
+    url, _, requests_seen = tls_site
+    requests_seen.clear()
+    code, out = run(monkeypatch, capsys, tmp_path, "--cookie", "a=b", "FLAG", url)
+    assert code == 1
+    assert "FLAG-TLS" not in out
+    # the request, hence the cookie, is not sent
+    assert requests_seen == []
+
+
+@pytest.mark.parametrize("option", ["-k", "--insecure"])
+def test_tls_insecure(tls_site, no_ca_bundle, monkeypatch, capsys, tmp_path, option):
+    code, out = run(monkeypatch, capsys, tmp_path, option, "FLAG", tls_site[0])
+    assert code == 0
+    assert "FLAG-TLS" in out
+
+
+@pytest.mark.parametrize("name", ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"])
+def test_tls_ca_bundle(tls_site, no_ca_bundle, monkeypatch, capsys, tmp_path, name):
+    monkeypatch.setenv(name, tls_site[1])
+    code, out = run(monkeypatch, capsys, tmp_path, "FLAG", tls_site[0])
+    assert code == 0
+    assert "FLAG-TLS" in out
+
+
+def test_tls_error_skips_resource_only(tls_site, serve, no_ca_bundle, monkeypatch, capsys, tmp_path):
+    page = '<p>FLAG-PAGE</p><img src="{}x.png"><script src="data:text/javascript;base64,{}"></script>'
+    url = serve("text/html", page.format(tls_site[0], base64.b64encode(b"FLAG-AFTER").decode()).encode())
+    code, out = run(monkeypatch, capsys, tmp_path, "-R", "FLAG", url)
+    assert code == 0
+    assert "FLAG-PAGE" in out
+    # what follows the failed resource is still grepped, on its own
+    assert re.search(r"^FLAG-AFTER", out, re.M)
+
+
+def test_failed_resource_not_cached(site, monkeypatch, capsys, tmp_path):
+    for _ in range(2):  # the second run uses the cache ; the page refers to a missing image
+        code, out = run(monkeypatch, capsys, tmp_path, "--keep-files", "-r", "FLAG", site)
+        assert code == 0
+        assert "FLAG-PAGE" in out
+    assert "missing.png" not in (tmp_path / "webgrep" / "cache.json").read_text()
