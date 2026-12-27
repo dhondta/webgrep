@@ -60,6 +60,7 @@ IMAGE_REGEX = re.compile(rb"\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF.{4}WEB
 EXIT_MATCH, EXIT_NO_MATCH, EXIT_ERROR = 0, 1, 2
 BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
 CSS_CHARSET_REGEX = re.compile(rb'^@charset "([^"]+)";')
+CSS_IMPORT_REGEX = re.compile(rb"""@import\s+(?:"([^"]+)"|'([^']+)')""", re.I)
 CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
 # comments, strings and URLs come first, so that their braces and semicolons are not considered as separators ; when
 #  unterminated, they extend to the end (of the line for strings), which also keeps the matching time linear
@@ -417,6 +418,64 @@ def output(text):
     except BrokenPipeError:  # e.g. with '| head'
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         globals()['__exit_handler'](code=EXIT_ERROR)
+
+
+def parse_srcset(value):
+    """ Get the URLs of a 'srcset' attribute, e.g. "small.png 480w, large.png 2x". A URL can include commas. """
+    urls, value = [], value.lstrip(" \t\r\n\f,")
+    while value:
+        link, *rest = value.split(None, 1)
+        rest = rest[0] if rest else ""
+        if link.endswith(","):  # no descriptor
+            link = link.rstrip(",")
+        else:
+            rest = rest.partition(",")[2]
+        urls.append(link)
+        value = rest.lstrip(" \t\r\n\f,")
+    return urls
+
+
+def page_links(soup):
+    """ Get the links to the resources of a Web page: images, scripts, style sheets, then the other ones.
+
+    :param soup: parsed Web page
+    """
+    def _rel(link):
+        return {r.lower() for r in link.get_attribute_list("rel") if r}
+    for item in soup.find_all(["img", "source"]):
+        # the source of a <source> tag is a video or audio file
+        if item.name == "img" and item.get("src"):
+            yield item['src']
+        yield from parse_srcset(item.get("srcset", ""))
+    for item in soup.find_all("script", src=True):
+        yield item['src']
+    links = soup.find_all("link", href=True)
+    for link in links:
+        if "stylesheet" in _rel(link):
+            yield link['href']
+    for link in links:
+        if _rel(link) & {"icon", "apple-touch-icon", "apple-touch-icon-precomposed", "mask-icon", "modulepreload"} or \
+           "preload" in _rel(link) and link.get("as", "").lower() in ["image", "script", "style"]:
+            yield link['href']
+    for item in soup.find_all("input", type=re.compile("^image$", re.I), src=True):
+        yield item['src']
+    for item in soup.find_all("video", poster=True):
+        yield item['poster']
+    for item in soup.find_all(style=True):
+        yield from style_links(b(item['style']))
+
+
+def style_links(content):
+    """ Get the links to the style sheets and images of a style sheet.
+
+    :param content: content of the style sheet, as bytes
+    """
+    for groups in CSS_IMPORT_REGEX.findall(content):
+        yield (groups[0] or groups[1]).decode("utf-8", "replace")
+    for link in CSS_URL_REGEX.findall(content):
+        link = link.strip().strip(b"\'\"").decode("utf-8", "replace")
+        if not link.startswith("#"):  # exclude anchor tags
+            yield link
 
 
 def positive_float(value):
@@ -907,22 +966,11 @@ class Resource(object):
                 return
             if not hasattr(self, "soup"):
                 self._parse()
-            # download images
-            for img in self.soup.find_all("img", src=True):
-                self._follow(img['src'])
-            # download scripts
-            for script in self.soup.find_all("script", src=True):
-                self._follow(script['src'])
-            # download styles
-            for link in self.soup.find_all("link", href=True, rel="stylesheet"):
-                self._follow(link['href'])
+            for link in page_links(self.soup):
+                self._follow(link)
         elif self.type == "style":
-            # search for image URLs in the style sheet
-            for u in CSS_URL_REGEX.findall(self.content):
-                u = u.strip().strip(b("\'\"")).decode("utf-8", "replace")
-                if u.startswith("#"):  # exclude anchor tags
-                    continue
-                self._follow(u)
+            for link in style_links(self.content):
+                self._follow(link)
 
     def preprocess(self):
         """ Preprocess the resource according to its type. """

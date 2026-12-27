@@ -17,7 +17,7 @@ import pytest
 
 from webgrep import __version__
 from webgrep.__main__ import (IMAGE_TOOLS, LimitExceeded, css_unminifier, decode_text, free_path, get_origin,
-                              main, neutralize, prepare_temp_dir, run_tool, safe_path, tesseract)
+                              main, neutralize, parse_srcset, prepare_temp_dir, run_tool, safe_path, tesseract)
 
 
 # 1x1 transparent PNG
@@ -891,3 +891,46 @@ def test_partial_ocr(monkeypatch):
         return types.SimpleNamespace(stdout=b"FLAG\n")
     monkeypatch.setattr("webgrep.__main__.run_tool", fake_tool)
     assert tesseract(types.SimpleNamespace(type="image", rel_fn="a.png")) == b"FLAG"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("", []),
+    ("a.png", ["a.png"]),
+    ("a.png 1x, b.png 2x", ["a.png", "b.png"]),
+    ("a.png, b.png 100w,c.png", ["a.png", "b.png", "c.png"]),
+    (" ,\n a,b.png 2x ", ["a,b.png"]),
+    ("data:image/png;base64,AAAA 1x, b.png 2x", ["data:image/png;base64,AAAA", "b.png"]),
+])
+def test_parse_srcset(value, expected):
+    assert parse_srcset(value) == expected
+
+
+@pytest.mark.parametrize("item, followed", [
+    ('<img src="b.png" srcset="c.png 1x, a.png 2x">', True),
+    ('<picture><source srcset="a.png"></picture>', True),
+    ('<link rel="shortcut icon" href="a.png">', True),
+    ('<link rel="Apple-Touch-Icon" href="a.png">', True),
+    ('<link rel="preload" as="image" href="a.png">', True),
+    ('<link rel="preload" as="font" href="a.png">', False),
+    ('<link rel="next" href="a.png">', False),
+    ('<input type="image" src="a.png">', True),
+    ('<video poster="a.png"></video>', True),
+    ('<video><source src="a.png"></video>', False),
+    ('<p style="color: red; background: url(\'a.png\')">', True),
+    ('<style>@import "a.png";</style>', True),
+    ('<a href="a.png">', False),
+])
+def test_followed_links(web, monkeypatch, capsys, tmp_path, item, followed):
+    seen = []
+    url = web({"/": ("text/html", item), "/a.png": lambda: seen.append(1) or ("image/png", PNG)})
+    run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)
+    assert seen == [1] * followed
+
+
+def test_css_import(web, monkeypatch, capsys, tmp_path):
+    url = web({"/": ("text/html", '<link rel="stylesheet" href="css/a.css">'),
+               "/css/a.css": ("text/css", '@import "b.css";\n@import url("c.css");'),
+               "/css/b.css": ("text/css", '@import \'a.css\'; .b{content:"FLAG-B"}'),  # loop
+               "/css/c.css": ("text/css", '.c{content:"FLAG-C"}')})
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "-o", "FLAG-[A-Z]", url)
+    assert (code, out) == (0, "FLAG-B\nFLAG-C\n")
