@@ -2,7 +2,7 @@
 
 Only the main changes are listed. See the [commits](https://github.com/dhondta/webgrep/commits/main) for the details.
 
-## Next release
+## 1.23
 
 **Security**
 
