@@ -53,6 +53,10 @@ EXIT_MATCH, EXIT_NO_MATCH, EXIT_ERROR = 0, 1, 2
 BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
 CSS_CHARSET_REGEX = re.compile(rb'^@charset "([^"]+)";')
 CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
+# comments, strings and URLs come first, so that their braces and semicolons are not considered as separators ; when
+#  unterminated, they extend to the end (of the line for strings), which also keeps the matching time linear
+CSS_TOKEN_REGEX = re.compile(rb"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|"""
+                             rb"""url\((?!\s*["'])[^)]*(?:\)|\Z)|\{\s*|;[\s}]*|\}[\s}]*""", re.S | re.I)
 DATE_FORMAT = '%H:%M:%S'
 DEVNULL = open(os.devnull, 'w')
 DATA_NAME = '{}-{:>03}.{}'
@@ -82,13 +86,21 @@ def css_unminifier(res, indent=2, maxlen=256):
     if res.type != "style":
         return
     # CSS is considered minified if any line is longer than a given length
-    res.content, i = b(res.content), indent
-    if any([len(l) > maxlen for l in res.content.split(b('\n'))]):
-        res.content = re.sub(rb"\*/", b"*/\r\n", res.content)
-        res.content = re.sub(rb"\{", b" {\r\n" + b" " * i, res.content)
-        res.content = re.sub(rb";", b";\r\n" + b" " * i, res.content)
-        res.content = re.sub(rb"\}", b";\r\n}\r\n", res.content)
-    return res.content
+    content, i = b(res.content), b"\n" + b" " * indent
+    if all(len(l) <= maxlen for l in content.split(b"\n")):
+        return content
+    def _format(match):
+        token = match.group()
+        if token.startswith(b"/*"):
+            return token + b"\n"
+        elif token.startswith(b"{"):
+            return (b"{" if content[match.start()-1:match.start()].isspace() else b" {") + i
+        elif token.startswith(b"}"):
+            return b"\n}" * token.count(b"}") + b"\n"
+        elif token.startswith(b";"):
+            return b";" + (b"\n}" * token.count(b"}") + b"\n" if b"}" in token else i)
+        return token  # string or URL, kept as is
+    return CSS_TOKEN_REGEX.sub(_format, content)
 
 
 def inline_items(tag, rtype=None, attrs=None):

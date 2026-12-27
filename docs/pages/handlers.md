@@ -56,6 +56,7 @@ localhost:8000/photo.jpg_exiftool-000.txt:FLAG{exif_comment}
 localhost:8000/photo.jpg_strings-001.txt:FLAG{exif_comment}
 localhost:8000/holiday.jpg_steghide-002.txt:FLAG{hidden_with_steghide}
 localhost:8000/app.js:FLAG{in_the_script}
+localhost:8000/style.css:FLAG{css_comment}
 localhost:8000/logo.png_strings-001.txt:FLAG{after_the_end}
 ```
 
@@ -116,17 +117,17 @@ When a line is longer than 256 characters, the style sheet is considered as mini
 
 ```css
 .a {
-  color:red;
+  color:red
 }
 .b {
-  background:url("logo.png");
+  background:url("logo.png")
 }
+/* FLAG{css_comment} */
 ```
 
 With `-r` or `-R`, the images referenced with `url(...)` are then downloaded and handled.
 
-!!! warning "Braces and semicolons"
-    The style sheet is split at every `{`, `;` and `}`, even in a comment or a string. In a minified style sheet, `/* FLAG{css_comment} */` becomes `/* FLAG {` followed by `css_comment;` on the next line, hence grep on `FLAG` rather than on `FLAG{`.
+Comments, strings and URLs are kept as is, for example `/* FLAG{css_comment} */`.
 
 -----
 

@@ -10,12 +10,14 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import decode_text, free_path, get_origin, main, prepare_temp_dir, safe_path
+from webgrep.__main__ import (IMAGE_TOOLS, css_unminifier, decode_text, free_path, get_origin, main,
+                              prepare_temp_dir, safe_path)
 
 
 # 1x1 transparent PNG
@@ -727,3 +729,38 @@ def test_remote_page_cannot_use_local_files(web, monkeypatch, capsys, tmp_path):
         code, out = run(monkeypatch, capsys, tmp_path, "-R", "FLAG", url + path)
         assert code == expected
         assert "FLAG-LOCAL" not in out
+
+
+def unminify(css):
+    return css_unminifier(types.SimpleNamespace(type="style", content=css.encode()), maxlen=0).decode()
+
+
+@pytest.mark.parametrize("css, expected", [
+    (".a{color:red}.b{margin:0;padding:0;}", ".a {\n  color:red\n}\n.b {\n  margin:0;\n  padding:0;\n}\n"),
+    ("@media print{.a{margin:0}}", "@media print {\n  .a {\n  margin:0\n}\n}\n"),
+    (".a {\n  color: red;\n}\n", ".a {\n  color: red;\n}\n"),
+    ("/* FLAG{a;b} */.a{b:c}", "/* FLAG{a;b} */\n.a {\n  b:c\n}\n"),
+    ('.a{content:"FLAG{a;\\"}"}', '.a {\n  content:"FLAG{a;\\"}"\n}\n'),
+    (".a{content:'FLAG{a;}'}", ".a {\n  content:'FLAG{a;}'\n}\n"),
+    (".a{b:url(data:image/png;base64,AAAA)}", ".a {\n  b:url(data:image/png;base64,AAAA)\n}\n"),
+    ("/* unterminated {;}", "/* unterminated {;}\n"),
+])
+def test_css_unminifier(css, expected):
+    assert unminify(css) == expected
+
+
+@pytest.mark.parametrize("item", ["/*", "url(", '"', "'", "{ ", "; ", "} ", " ", "\\"])
+def test_css_unminifier_linear(item):
+    start = time.monotonic()
+    unminify(item * 200000)
+    assert time.monotonic() - start < 5
+
+
+def test_image_embedded_in_minified_style(web, monkeypatch, capsys, tmp_path):
+    data = base64.b64encode(PNG + b"FLAG-EMBEDDED").decode()
+    seen = []
+    monkeypatch.setitem(IMAGE_TOOLS, "raw", ("function", lambda r: seen.append(open(r.abs_fn, "rb").read()), None))
+    css = ".a{margin:0;background:url(data:image/png;base64," + data + ")}" + ".b{c:d}" * 50
+    url = web({"/a.css": ("text/css", css)})
+    run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url + "/a.css")
+    assert seen == [PNG + b"FLAG-EMBEDDED"]
