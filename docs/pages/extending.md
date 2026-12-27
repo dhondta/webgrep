@@ -1,6 +1,6 @@
 # Extending WebGrep
 
-The handlers are defined in the `HANDLERS SECTION` of [`src/webgrep/__main__.py`](https://github.com/dhondta/webgrep/blob/main/src/webgrep/__main__.py). There are two kinds of handlers:
+The handlers are defined in [`src/webgrep/handlers.py`](https://github.com/dhondta/webgrep/blob/main/src/webgrep/handlers.py) and registered at the end of this module. There are two kinds of handlers:
 
 - **Preprocessors**, applied on downloaded resources ; these *replace* the content of the resource.
 - **Tools**, applied after the resource is downloaded and processed ; these *derive* new resources.
@@ -24,7 +24,7 @@ A handler gets a single argument, the `Resource` instance to be handled, with th
 
 It returns the new content, as bytes or text, or `None` if it does not apply: a preprocessor then keeps the content unchanged and a tool derives an empty resource. If it raises an exception, the error is reported and the result is the same as with `None`.
 
-The following helpers are available:
+The following helpers are available in this module:
 
 - `b(content)` and `s(content)`: conversion to bytes and to text (UTF-8).
 - `get_cmd("tool")`: handler that runs `tool FILE` in the temporary folder and returns its standard output. For other arguments, write a function that calls `run_tool`, like `steghide` and `tesseract`.
@@ -117,7 +117,7 @@ Let us add a tool that decodes the Base64 strings of the scripts, such as:
 var t="RkxBR3tiYXNlNjRfc3RyaW5nfQ==";
 ```
 
-1. Write the handler in the `HANDLERS SECTION`:
+1. Write the handler in `src/webgrep/handlers.py`, among the other functions:
 
     ```python
     def base64_strings(res):
@@ -131,9 +131,9 @@ var t="RkxBR3tiYXNlNjRfc3RyaW5nfQ==";
         return b"\n".join(output)
     ```
 
-    Inside this function, do not name a variable `b` or `s`, as this would hide the helpers.
+    Add `import base64` at the top of the module. Inside this function, do not name a variable `b` or `s`, as this would hide the helpers.
 
-2. Register it. There is no tool for scripts yet, hence the constant is to be created. It is found from its name, so nothing else has to be changed:
+2. Register it at the end of the module. There is no tool for scripts yet, hence the constant is to be created. It is found from its name, so nothing else has to be changed:
 
     ```python
     SCRIPT_TOOLS = {

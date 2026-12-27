@@ -18,9 +18,10 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import (IMAGE_TOOLS, LimitExceeded, css_unminifier, decode_text, extract_sources, free_path,
-                              get_origin, main, neutralize, parse_srcset, prepare_temp_dir, run_tool, safe_path,
-                              tesseract)
+from webgrep.__main__ import (decode_text, free_path, get_origin, main, neutralize, parse_srcset,
+                              prepare_temp_dir, safe_path)
+from webgrep.common import LimitExceeded
+from webgrep.handlers import IMAGE_TOOLS, css_unminifier, extract_sources, run_tool, tesseract
 
 
 # 1x1 transparent PNG
@@ -892,7 +893,7 @@ def test_partial_ocr(monkeypatch):
         if cmd[-1] == "4":
             raise LimitExceeded("limit")
         return types.SimpleNamespace(stdout=b"FLAG\n")
-    monkeypatch.setattr("webgrep.__main__.run_tool", fake_tool)
+    monkeypatch.setattr("webgrep.handlers.run_tool", fake_tool)
     assert tesseract(types.SimpleNamespace(type="image", rel_fn="a.png")) == b"FLAG"
 
 

@@ -6,7 +6,6 @@ import codecs
 import coloredlogs
 import gc
 import hashlib
-import jsbeautifier
 import json
 import logging
 import mimetypes
@@ -20,19 +19,19 @@ import tempfile
 import threading
 import time
 import urllib3
-from contextlib import contextmanager, nullcontext
 from email.message import Message
 from os.path import basename, commonpath, dirname, exists, isdir, isfile, join, lexists, realpath, splitext
-from subprocess import run, DEVNULL, PIPE, Popen
+from subprocess import PIPE, Popen
 from urllib.parse import unquote_to_bytes, urldefrag, urlparse, urljoin
 from urllib.request import url2pathname
 
+from . import handlers
 from .__info__ import __author__, __copyright__, __repository__, __version__
+from .common import args, b, logger, time_limit, LimitExceeded
+from .handlers import run_handler
 
 # disable annoying requests warnings
 logging.getLogger("requests").setLevel(logging.CRITICAL)
-logger = logging.getLogger()
-
 
 __doc__ = """Search for PATTERN in each input URL and its related resources (images, scripts and style sheets).
 By default,
@@ -65,10 +64,6 @@ BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs
 CSS_CHARSET_REGEX = re.compile(rb'^@charset "([^"]+)";')
 CSS_IMPORT_REGEX = re.compile(rb"""@import\s+(?:"([^"]+)"|'([^']+)')""", re.I)
 CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
-# comments, strings and URLs come first, so that their braces and semicolons are not considered as separators ; when
-#  unterminated, they extend to the end (of the line for strings), which also keeps the matching time linear
-CSS_TOKEN_REGEX = re.compile(rb"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|"""
-                             rb"""url\((?!\s*["'])[^)]*(?:\)|\Z)|\{\s*|;[\s}]*|\}[\s}]*""", re.S | re.I)
 SOURCEMAP_REGEX = re.compile(rb"[#@]\s?sourceMappingURL=([^\s*\"']+)")
 DATE_FORMAT = '%H:%M:%S'
 DATA_NAME = '{}-{:>03}.{}'
@@ -77,181 +72,7 @@ CACHE_FILE = "cache.json"
 PATTERN_FILE = ".patterns"
 
 
-# -------------------- HANDLERS SECTION ---------------------
-# Categories:
-# - preprocessors: applied on downloaded resources ; these REPLACE the resource
-# - tools: applied after resource download and processing ; these DERIVE new resources
-# Naming convention:
-#   [resource type]_[preprocessors|tools]
-#   e.g. STYLE_TOOLS, IMAGE_PREPROCESSORS
-# Structure: dictionary with
-# - key: the name of the binary or module
-# - value: tuple of the form (type, handler, message if not exists)
-#    NB: the handler always takes a Resource object in argument
-# Handlers are automatically set as attributes in 'args'
-b = lambda c: c if isinstance(c, bytes) else bytes(c, 'utf-8')
-s = lambda c: c.decode("utf-8") if isinstance(c, bytes) else c
-get_cmd = lambda t: lambda r: run_tool(t, r.rel_fn).stdout
-
-def run_tool(*cmd):
-    """ Run a tool in the temporary folder. Unlike with Popen, it is killed if the handler reaches its time limit. """
-    return run(cmd, stdin=DEVNULL, stdout=PIPE, stderr=PIPE, cwd=args.tmp)
-
-
-def css_unminifier(res, indent=2, maxlen=256):
-    """ Minimalistic CSS unminifying function. """
-    if res.type != "style":
-        return
-    # CSS is considered minified if any line is longer than a given length
-    content, i = b(res.content), b"\n" + b" " * indent
-    if all(len(l) <= maxlen for l in content.split(b"\n")):
-        return content
-    def _format(match):
-        token = match.group()
-        if token.startswith(b"/*"):
-            return token + b"\n"
-        elif token.startswith(b"{"):
-            return (b"{" if content[match.start()-1:match.start()].isspace() else b" {") + i
-        elif token.startswith(b"}"):
-            return b"\n}" * token.count(b"}") + b"\n"
-        elif token.startswith(b";"):
-            return b";" + (b"\n}" * token.count(b"}") + b"\n" if b"}" in token else i)
-        return token  # string or URL, kept as is
-    return CSS_TOKEN_REGEX.sub(_format, content)
-
-
-def inline_items(tag, rtype=None, attrs=None):
-    """ Decorator for extracting inline items from a Web page. """
-    if not rtype:
-        rtype = tag
-    if not attrs:
-        attrs = {}
-    def _inline_items(page):
-        """ Inline item extraction function. """
-        for item in page.soup.find_all(tag, **attrs):
-            inline = "data:inline/{};none,...".format(rtype)
-            with Resource(inline, page) as res:
-                res.type = rtype
-                if not hasattr(res, "content"):  # not in cache
-                    logger.debug("> Extracting {}".format(res.abs_fn))
-                    res.content = item.text or ""
-                    res.preprocess()
-                    with open(res.abs_fn, 'wb') as f:
-                        f.write(b(res.content))
-                item.decompose()
-                res.grep().handle()
-        return b(str(page.soup))
-    _inline_items.time_limited = False  # it also processes other resources, which have their own limits
-    return _inline_items
-
-
-def extract_sources(res):
-    """ Get the original source files from a source map. """
-    text, output = s(res.content), []
-    if text.startswith(")]}"):  # protection against cross-site script inclusion
-        text = text.partition("\n")[2]
-    data = json.loads(text)
-    # a map is either made of sources or of sections, each with its own map
-    for smap in [data] + [section.get('map', {}) for section in data.get('sections', [])]:
-        contents = smap.get('sourcesContent') or []
-        for i, name in enumerate(smap.get('sources', [])):
-            output.append("/* {} */".format(name))
-            if i < len(contents) and contents[i]:
-                output.append(contents[i])
-    return "\n".join(output) + "\n"
-
-
-def steghide(res):
-    """ Steghide handler for applying steganography on images (only trying an empty passphrase). """
-    if res.type != "image":
-        return
-    tmp_file = join(realpath(args.tmp), "steghide-extracted-text")
-    cmd = ['steghide', 'extract', '-sf', res.rel_fn, '-p', "", '-f', '-xf', tmp_file]
-    if b(tmp_file) in run_tool(*cmd).stderr:
-        with open(tmp_file, 'rb') as f:
-            content = f.read()
-        os.remove(tmp_file)
-        return content
-    else:
-        return b("")
-
-
-def tesseract(res):
-    """ Tesseract handler for applying OCR on images. """
-    if res.type != "image":
-        return
-    output = []
-    for i in range(3,11):
-        try:
-            result = run_tool('tesseract', res.rel_fn, 'stdout', '--psm', str(i)).stdout.strip()
-        except LimitExceeded as e:
-            if not output:
-                raise
-            logger.warning("Partial OCR on {} ({})".format(res.rel_fn, e))
-            break
-        if len(result) > 0:
-            for line in result.split(b('\n')):
-                if line not in output:
-                    output.append(line)
-    return b('\n').join(output)
-
-
-RESOURCE_TYPES = ['page', 'image', 'script', 'style', 'pdf', 'sourcemap']
-IMAGE_TOOLS = {
-    "exiftool": ('binary', get_cmd("exiftool"), "Binary required for getting metadata from images and PDF ;\n consider "
-                 "running 'sudo apt-get install libimage-exiftool-perl'"),
-    "strings": ('binary', get_cmd("strings"), "Binary required for getting strings from downloaded files ;\n consider "
-                "running 'sudo apt-get install binutils'"),
-    "steghide": ('binary', steghide, "Binary required for applying steganography on images ;\n consider running "
-                 "'sudo apt-get install steghide'"),
-    "tesseract": ('binary', tesseract, "Binary required for trying OCR on images ;\n consider running "
-                  "'sudo apt-get install tesseract-ocr'"),
-}
-PDF_TOOLS = {
-    "exiftool": IMAGE_TOOLS["exiftool"],
-    "strings": IMAGE_TOOLS["strings"],
-    "pdftotext": ('binary', lambda r: run_tool("pdftotext", "-enc", "UTF-8", r.rel_fn, "-").stdout, "Binary "
-                  "required for getting text from PDF documents ;\n consider running "
-                  "'sudo apt-get install poppler-utils'"),
-}
-PAGE_PREPROCESSORS = {
-    "inline-script": ('function', inline_items("script", attrs={'src': False}), None),
-    "inline-style":  ('function', inline_items("style"), None),
-}
-SOURCEMAP_PREPROCESSORS = {
-    "sources": ('function', extract_sources, None),
-}
-SCRIPT_PREPROCESSORS = {
-    "jsbeautifier": ('module', lambda r: b(jsbeautifier.beautify(s(r.content))), "Python library required for "
-                     "deobfuscating Javascript ;\n consider running 'pip install jsbeautifier'"),
-}
-STYLE_PREPROCESSORS = {
-    "unminifier": ('function', css_unminifier, None),
-}
-
-
 # -------------------- FUNCTIONS SECTION --------------------
-class LimitExceeded(Exception):
-    """ Raised when an operation takes too long or gives too much data. """
-
-
-@contextmanager
-def time_limit(seconds):
-    """ Limit the time spent in a block of code, wherever it is blocked. As it relies on SIGALRM, it cannot be nested.
-
-    :param seconds: maximum duration
-    """
-    def _raise(*_):
-        raise LimitExceeded("not completed after {:g} seconds".format(seconds))
-    previous = signal.signal(signal.SIGALRM, _raise)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-
-
 def read_body(resp, deadline):
     """ Read the body of a response, up to the maximum size (once decompressed).
 
@@ -269,25 +90,6 @@ def read_body(resp, deadline):
     return b"".join(chunks)
 
 
-def run_handler(name, handler, res, default):
-    """ Run a preprocessor or tool on a resource.
-
-    :param name: name of the handler
-    :param handler: function taking the resource and returning a content
-    :param res: resource to be handled
-    :param default: content to be used if the handler fails or does not apply
-    :return: resulting content
-    """
-    try:
-        with time_limit(args.handler_time) if getattr(handler, "time_limited", True) else nullcontext():
-            content = handler(res)
-        return default if content is None else content
-    except Exception as e:
-        logger.error("{} failed on {} ({})".format(name, res.rel_fn, e))
-        logger.debug("Traceback:", exc_info=True)
-        return default
-
-
 def __exit_handler(signal=None, frame=None, code=0):
     """ Exit handler.
 
@@ -295,7 +97,7 @@ def __exit_handler(signal=None, frame=None, code=0):
     :param stack: stack frame
     :param code: exit code
     """
-    if 'args' in globals():
+    if hasattr(args, "cache"):  # not when exiting while parsing the arguments
         if args.keep:
             if args.cache:
                 logger.debug("Saving cache at {}".format(args.cache_file))
@@ -326,7 +128,7 @@ def __installed(item, itype, message=None):
         return False
     elif itype == 'module':
         try:
-            globals()[item] = __import__(item)
+            setattr(handlers, item, __import__(item))
             return True
         except ImportError:
             if message is not None:
@@ -1097,8 +899,7 @@ class Resource(object):
                 with open(res.abs_fn, 'wb') as f:
                     f.write(self.original)
                 res.grep()
-        # then, derive new resources by applying available tools as defined in the global constants (see HANDLERS
-        #  SECTION above)
+        # then, derive new resources by applying available tools as defined in the handlers module
         attr = "{}_tools".format(self.type)
         if hasattr(args, attr):
             # create a new resource for each time a tool is executed
@@ -1155,7 +956,7 @@ class Resource(object):
 
 # ----------------------- MAIN SECTION ----------------------
 def main():
-    global logger, session, args, url
+    global session, url
     # bind termination signal (Ctrl+C) to exit handler
     signal.signal(signal.SIGINT, lambda *_: __exit_handler(code=130))
     parser = argparse.ArgumentParser(
@@ -1282,7 +1083,9 @@ def main():
     web.add_argument("--http-proxy", dest="http", action=ProxySetting, help="manually set the HTTP proxy")
     web.add_argument("--https-proxy", dest="https", action=ProxySetting, help="manually set the HTTPS proxy")
     # ----- END new arguments -----
-    args = parser.parse_intermixed_args()
+    # update the shared options in place, as the handlers use them too
+    args.__dict__.clear()
+    args.__dict__.update(vars(parser.parse_intermixed_args()))
     args.cache, args.matched, args.failed, args.grep_errors, args.pattern = None, False, False, [], None
     args.grep_opts = getattr(args, "grep_opts", None) or []
     patterns = None
@@ -1323,10 +1126,9 @@ def main():
     if args.insecure:
         args.verify = False
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    # configure logging and get the root logger
+    # configure logging
     args.verbose = [logging.INFO, logging.DEBUG][args.verbose]
     logging.basicConfig(format=LOG_FORMAT, datefmt=DATE_FORMAT, level=args.verbose)
-    logger = logging.getLogger()
     coloredlogs.DEFAULT_LOG_FORMAT = LOG_FORMAT
     coloredlogs.DEFAULT_DATE_FORMAT = DATE_FORMAT
     coloredlogs.install(args.verbose)
@@ -1334,13 +1136,14 @@ def main():
     # attach tools and preprocessors to args
     installed = {}
     for item in ['tools', 'preprocessors']:
-        for res in RESOURCE_TYPES:
+        for res in handlers.RESOURCE_TYPES:
             a = '{}_{}'.format(res, item).upper()
-            if a in globals():
-                for k, v in globals()[a].items():
+            registry = getattr(handlers, a, None)
+            if registry is not None:
+                for k, v in registry.items():
                     if k not in installed:  # a tool can apply to several types, but warn only once
                         installed[k] = __installed(k, v[0], None if "-s" in args.grep_opts else v[2])
-                setattr(args, a.lower(), [(k, v[1]) for k, v in globals()[a].items() if installed[k]])
+                setattr(args, a.lower(), [(k, v[1]) for k, v in registry.items() if installed[k]])
     # running the main stuff ;
     done = []
     try:

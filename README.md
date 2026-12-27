@@ -91,7 +91,7 @@ Image | OCR | `tesseract`
 PDF | text | `pdftotext`
 PDF | metadata and printable strings | `exiftool`, `strings`
 
-Adding a handler takes a function and a line in a dictionary: see [Extending WebGrep](https://webgrep.readthedocs.io/en/latest/extending.html).
+The handlers are in [`handlers.py`](https://github.com/dhondta/webgrep/blob/main/src/webgrep/handlers.py). Adding one takes a function and a line in a dictionary: see [Extending WebGrep](https://webgrep.readthedocs.io/en/latest/extending.html).
 
 ## :gear: How It Works
 
