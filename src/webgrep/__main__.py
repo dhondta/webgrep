@@ -369,6 +369,34 @@ def get_proxies(url):
     return {**requests.utils.get_environ_proxies(url), **args.proxies}
 
 
+def get_type(mime, ext=""):
+    """ Get the resource type corresponding to a MIME type.
+
+    :param mime: value of the Content-Type header
+    :param ext: extension, for recognizing the scripts served with a wrong type
+    :return: page | image | script | style | other
+    """
+    # some servers give several types
+    mimes = [m.strip().lower() for m in mime.split(";")[0].split(",")]
+    if any(m.startswith("image") for m in mimes):
+        return "image"
+    if "text/css" in mimes:
+        return "style"
+    if any(m in SCRIPT_TYPES for m in mimes) or \
+       any(m in ["application/octet-stream", "text/plain", "text/html"] for m in mimes) and ext in [".js", ".mjs"]:
+        return "script"
+    if any(m in ["text/html", "application/xhtml+xml"] for m in mimes):
+        return "page"
+    return "other"
+
+
+def get_charset(mime):
+    """ Get the charset from the value of a Content-Type header, if any. """
+    msg = Message()
+    msg['Content-Type'] = mime
+    return msg.get_content_charset()
+
+
 def get_origin(url):
     """ Get the origin of a URL, parsed the same way as when the request is sent (urllib.parse may find another host).
 
@@ -697,6 +725,7 @@ class Resource(object):
                 self._error, self.type = True, "failure"
                 return
             if len(data.strip('.')) > 0:
+                self._embedded = (header, content)
                 with open(self.abs_fn, 'wb') as f:
                     f.write(content)
         # otherwise, compute resource paths
@@ -744,9 +773,7 @@ class Resource(object):
 
     def _charset(self):
         """ Get the charset from the Content-Type header, if any. """
-        msg = Message()
-        msg['Content-Type'] = self.response.headers.get('Content-Type', "")
-        return msg.get_content_charset()
+        return get_charset(self.response.headers.get('Content-Type', ""))
 
     def _check_path(self):
         """ Ensure that the resource is saved inside the temporary folder, also when following symbolic links. """
@@ -807,6 +834,18 @@ class Resource(object):
             except ValueError:
                 logger.warning("Bad base URL in {}".format(self.rel_fn))
 
+    def _load_embedded(self):
+        """ Handle the scripts and style sheets of data URLs like the other ones. """
+        header, content = getattr(self, "_embedded", ("", b""))
+        rtype = get_type(header)
+        if self._error or rtype not in ["script", "style"]:
+            return
+        self.type = rtype
+        self.content = decode_text(content, rtype, get_charset(header)).encode("utf-8", "replace")
+        self.preprocess()
+        with open(self.abs_fn, 'wb') as f:
+            f.write(self.content)
+
     def _update_type(self):
         """ Update resource type based on HTTP response content type. """
         if self._error:
@@ -816,27 +855,16 @@ class Resource(object):
         if not mime:
             self.type = "undefined"
             return
-        # some servers give several types
-        mimes = [m.strip().lower() for m in mime.split(";")[0].split(",")]
-        ext = splitext(urlparse(self.url).path)[1].lower()
-        # only consider the following MIME types
-        if any(m.startswith("image") for m in mimes):
-            self.type = "image"
-        elif "text/css" in mimes:
-            self.type = "style"
-        elif any(m in SCRIPT_TYPES for m in mimes) or \
-            any(m in ["application/octet-stream", "text/plain", "text/html"] for m in mimes) and ext in [".js", ".mjs"]:
-            self.type = "script"
-        elif any(m in ["text/html", "application/xhtml+xml"] for m in mimes):
-            self.type = "page"
-        else:
-            self.type = "other"
+        self.type = get_type(mime, splitext(urlparse(self.url).path)[1].lower())
         logger.debug("> Resource type set to '{}'".format(self.type))
 
     def download(self):
         """ Download the resource then save it to a temporary folder. Afterwards, trigger grep and particular handling.
         """
-        if not self._download or not self._allowed():
+        if not self._download:
+            self._load_embedded()
+            return self
+        if not self._allowed():
             return self
         logger.debug("> Downloading {}".format(self.url))
         req = requests.Request('GET', self.url, headers={**self.headers, **args.headers}).prepare()
@@ -946,6 +974,12 @@ class Resource(object):
                     with open(res.abs_fn, 'wb') as f:
                         f.write(b('\n'.join(": ".join(item) for item in self.resp_headers.items())))
                 res.grep()
+        if hasattr(self, "original"):  # with --preprocess=both
+            with Resource("data:original/txt;none,...", self) as res:
+                res.type = "derived"
+                with open(res.abs_fn, 'wb') as f:
+                    f.write(self.original)
+                res.grep()
         # then, derive new resources by applying available tools as defined in the global constants (see HANDLERS
         #  SECTION above)
         attr = "{}_tools".format(self.type)
@@ -975,11 +1009,16 @@ class Resource(object):
     def preprocess(self):
         """ Preprocess the resource according to its type. """
         attr = '{}_preprocessors'.format(self.type)
-        if hasattr(args, attr):
+        original = self.content
+        if self.type in ["script", "style"] and args.preprocess == "no":
+            self.content = b(original)
+        elif hasattr(args, attr):
             for tool, handler in getattr(args, attr):
                 logger.debug("> Preprocessing with {}".format(tool))
                 self.content = run_handler(tool, handler, self, self.content)
             self.content = b(self.content)
+            if self.type in ["script", "style"] and args.preprocess == "both" and self.content != b(original):
+                self.original = b(original)
 
     @staticmethod
     def pprint_req(request):
@@ -1098,6 +1137,9 @@ def main():
                      help="also grep local resources (same-origin)")
     web.add_argument("-R", "--all-resources", dest="inc_all", action="store_true",
                      help="also grep all resources (even non-same-origin)")
+    web.add_argument("--preprocess", metavar="WHEN", choices=["yes", "no", "both"], default="yes",
+                     help="grep the scripts and style sheets once made readable ('yes', default),\n"
+                     "as downloaded ('no', faster) or in both forms ('both')")
     web.add_argument("--include-headers", dest="inc_headers", action="store_true", help="also grep HTTP headers")
     web.add_argument("--cookie", action=GetHeader, help="use a session cookie in the HTTP headers (same-origin only)")
     web.add_argument("--referer", action=GetHeader, help="provide the referer in the HTTP headers")

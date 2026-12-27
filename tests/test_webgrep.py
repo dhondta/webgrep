@@ -352,12 +352,12 @@ def test_tls_ca_bundle(tls_site, no_ca_bundle, monkeypatch, capsys, tmp_path, na
 
 def test_tls_error_skips_resource_only(tls_site, serve, no_ca_bundle, monkeypatch, capsys, tmp_path):
     page = '<p>FLAG-PAGE</p><img src="{}x.png"><script src="data:text/javascript;base64,{}"></script>'
-    url = serve("text/html", page.format(tls_site[0], base64.b64encode(b"FLAG-AFTER").decode()).encode())
+    url = serve("text/html", page.format(tls_site[0], base64.b64encode(b'a="FLAG-AFTER"').decode()).encode())
     code, out = run(monkeypatch, capsys, tmp_path, "-R", "FLAG", url)
     assert code == 0
     assert "FLAG-PAGE" in out
     # what follows the failed resource is still grepped, on its own
-    assert re.search(r"^FLAG-AFTER", out, re.M)
+    assert re.search(r'^a = "FLAG-AFTER"', out, re.M)
 
 
 def test_failed_resource_not_cached(site, monkeypatch, capsys, tmp_path):
@@ -934,3 +934,20 @@ def test_css_import(web, monkeypatch, capsys, tmp_path):
                "/css/c.css": ("text/css", '.c{content:"FLAG-C"}')})
     code, out = run(monkeypatch, capsys, tmp_path, "-r", "-o", "FLAG-[A-Z]", url)
     assert (code, out) == (0, "FLAG-B\nFLAG-C\n")
+
+
+@pytest.mark.parametrize("when, original, beautified", [("yes", 0, 1), ("no", 1, 0), ("both", 1, 1)])
+def test_preprocess(web, monkeypatch, capsys, tmp_path, when, original, beautified):
+    script = 'var k="FLAG"'
+    data = base64.b64encode(script.encode()).decode()
+    style = '.a{b:"FLAG"}' + ".c{d:e}" * 50
+    url = web({"/": ("text/html", '<script>{}</script><style>{}</style><script src="a.js"></script><link href="a.css" '
+                     'rel="stylesheet"><script src="data:text/javascript;base64,{}"></script>'
+                     .format(script, style, data)),
+               "/a.js": ("text/javascript", script), "/a.css": ("text/css", style)})
+    for _ in range(2):  # the second run uses the cache
+        out = run(monkeypatch, capsys, tmp_path, "--keep-files", "-r", "--preprocess", when, "FLAG", url)[1]
+        assert out.count('var k="FLAG"') == 3 * original
+        assert out.count('var k = "FLAG"') == 3 * beautified
+        assert out.count('.a{b:"FLAG"}') == 2 * original
+        assert len(re.findall(r'^  b:"FLAG"$', out, re.M)) == 2 * beautified
