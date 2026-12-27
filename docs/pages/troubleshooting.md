@@ -28,6 +28,8 @@ Start with `--verbose`: it shows each request, the type given to each resource, 
 | `Failed to get ... (403 - ...)`            | The page may need a session: use `--cookie`.                                           |
 | `Read timed out`                           | The server did not respond in time: raise `--timeout`.                                 |
 | `temporary folder ... is owned by another user` | For safety, such a folder is refused: use another one with `--temp-dir`.          |
+| `not completed after ... seconds`          | The download took too long: raise `--max-time`.                                        |
+| `larger than ... MB`                       | The resource is too large: raise `--max-size`.                                         |
 | `grep: ...: binary file matches`           | The resource is binary: use `-a` to output the matching lines.                         |
 
 An error on a resource does not prevent the others from being processed.
@@ -38,5 +40,4 @@ An error on a resource does not prevent the others from being processed.
 - Some references are not followed: `srcset`, `<picture>`, icons, `style` attributes, video posters and the CSS `@import` rule. Give their URLs explicitly.
 - A resource used several times in a page is downloaded and output each time.
 - An image is only recognized from its `Content-Type`: when it is served as `application/octet-stream`, the image tools do not apply.
-- `--timeout` applies to each wait for data, not to the whole download: a server that keeps sending data slowly is not interrupted.
 - On a terminal, control characters are displayed in a visible form (e.g. `^[` for the escape character), so that a malicious page cannot alter it. They are kept as is when the output goes to a file or another command.

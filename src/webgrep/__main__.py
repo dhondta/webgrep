@@ -18,6 +18,7 @@ import signal
 import sys
 import tempfile
 import urllib3
+from contextlib import contextmanager
 from email.message import Message
 from os.path import basename, commonpath, dirname, exists, isdir, isfile, join, lexists, realpath, splitext
 from subprocess import call, Popen, PIPE, STDOUT
@@ -45,7 +46,9 @@ Examples:
 
 
 # -------------------- CONSTANTS SECTION --------------------
-TIMEOUT = 30
+TIMEOUT = 30    # seconds without any data
+MAX_TIME = 300  # seconds per download
+MAX_SIZE = 100  # megabytes per download
 # MIME types of the local files that are handled, in addition to images
 LOCAL_TYPES = ["text/html", "text/css", "text/javascript", "application/javascript"]
 # same exit codes as grep
@@ -184,6 +187,38 @@ STYLE_PREPROCESSORS = {
 
 
 # -------------------- FUNCTIONS SECTION --------------------
+class LimitExceeded(Exception):
+    """ Raised when an operation takes too long or gives too much data. """
+
+
+@contextmanager
+def time_limit(seconds):
+    """ Limit the time spent in a block of code, wherever it is blocked. This relies on SIGALRM, hence it cannot be nested.
+
+    :param seconds: maximum duration
+    """
+    def _raise(*_):
+        raise LimitExceeded("not completed after {:g} seconds".format(seconds))
+    previous = signal.signal(signal.SIGALRM, _raise)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def read_body(resp):
+    """ Read the body of a response, up to the maximum size (once decompressed). """
+    chunks, size = [], 0
+    for chunk in resp.iter_content(65536):
+        size += len(chunk)
+        if size > args.max_size * 1000000:
+            raise LimitExceeded("larger than {:g} MB".format(args.max_size))
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def run_handler(name, handler, res, default):
     """ Run a preprocessor or tool on a resource.
 
@@ -730,8 +765,10 @@ class Resource(object):
         if get_origin(req.url) != get_origin(url):
             req.headers.pop('Cookie', None)
         try:
-            resp = session.send(req, proxies=get_proxies(req.url), verify=args.verify, timeout=args.timeout,
-                                stream=True)
+            with time_limit(args.max_time), \
+                 session.send(req, proxies=get_proxies(req.url), verify=args.verify, timeout=args.timeout,
+                              stream=True) as resp:
+                self.content = read_body(resp) if resp.status_code == 200 else b""
         except (requests.exceptions.ProxyError, requests.exceptions.SSLError) as e:
             # only skip this resource, so that the others are still grepped ; when a proxy fails, never send the request
             #  directly, as this could reveal the IP address of the user
@@ -757,15 +794,13 @@ class Resource(object):
         self._error = resp.status_code != 200
         self._update_type()
         if resp.status_code == 200:
-            # images handled separately in chunks, no preprocessor applied
+            # images handled separately, no preprocessor applied
             if self.type == "image":
                 with open(self.abs_fn, 'wb') as f:
-                    for chunk in resp:
-                        f.write(b(chunk))
-                self.content = ''
+                    f.write(self.content)
+                self.content = b""
             # other types of resources are handled with preprocessors
             else:
-                self.content = resp.content
                 # preprocessors, tools and grep all expect UTF-8
                 if self._is_text():
                     self.content = decode_text(self.content, self.type, self._charset()).encode("utf-8", "replace")
@@ -997,6 +1032,10 @@ def main():
     web.add_argument("-k", "--insecure", action="store_true", help="do not verify TLS certificates")
     web.add_argument("--timeout", metavar="SECONDS", type=positive_float, default=TIMEOUT,
                      help="give up when a server does not respond for this time (default: {})".format(TIMEOUT))
+    web.add_argument("--max-time", metavar="SECONDS", type=positive_float, default=MAX_TIME,
+                     help="give up on a resource not downloaded after this time (default: {})".format(MAX_TIME))
+    web.add_argument("--max-size", metavar="MB", type=positive_float, default=MAX_SIZE,
+                     help="give up on a resource larger than this size (default: {})".format(MAX_SIZE))
     web = parser.add_argument_group("Proxy settings (by default, system proxy settings are used)")
     web.add_argument("-d", "--disable-proxy", dest="proxy", action="store_false", help="manually disable proxy")
     web.add_argument("--http-proxy", dest="http", action=ProxySetting, help="manually set the HTTP proxy")

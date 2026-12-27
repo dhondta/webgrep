@@ -24,7 +24,7 @@ Only the main changes are listed. See the [commits](https://github.com/dhondta/w
 - Handlers apply to local files (`file://`).
 - Comments, strings and embedded images are kept intact in minified style sheets.
 - URLs that only differ by their query are handled separately.
-- New options: `--timeout` and `--color`. `-f` supports relative paths and the standard input.
+- New options: `--timeout`, `--max-time`, `--max-size` and `--color`. `-f` supports relative paths and the standard input.
 - Options can be given between the pattern and the URLs, and several URLs with `-e` or `-f`.
 
 ## 1.22

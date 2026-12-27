@@ -790,3 +790,43 @@ def test_escape_sequences(web, monkeypatch, capsys, tmp_path, terminal):
     assert ("\x1b[2J" in captured.out) is not terminal
     assert ("\x1b[01;31m" in captured.out) is terminal
     assert "\x1b[2J" not in captured.err
+
+
+@pytest.mark.parametrize("where", ["headers", "body"])
+def test_max_time(monkeypatch, capsys, tmp_path, where):
+    stop = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # send data slowly, so that --timeout does not apply
+            self.wfile.write(b"HTTP/1.0 200 OK\r\n" + (b"X: " if where == "headers" else b"\r\n"))
+            try:
+                while not stop.wait(0.05):
+                    self.wfile.write(b"x")
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.01, ), daemon=True).start()
+    start = time.monotonic()
+    try:
+        code, _ = run(monkeypatch, capsys, tmp_path, "--max-time", "0.5", "FLAG",
+                      "http://127.0.0.1:{}/".format(server.server_address[1]))
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+    assert code == 2
+    assert time.monotonic() - start < 8
+
+
+def test_max_size(web, monkeypatch, capsys, tmp_path):
+    url = web({"/": ("text/html", '<script src="big.js"></script><img src="big.png"><script src="last.js"></script>'),
+               "/big.js": ("text/javascript", "var a='FLAG-BIG';" + " " * 20000), "/big.png": ("image/png", PNG * 300),
+               **LAST})
+    code, out = run(monkeypatch, capsys, tmp_path, "--max-size", "0.01", "--keep-files", "-r", "FLAG", url)
+    assert code == 0
+    assert "FLAG-LAST" in out and "FLAG-BIG" not in out
+    assert not list((tmp_path / "webgrep").glob("*/big*"))
+    assert "FLAG-BIG" in run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)[1]

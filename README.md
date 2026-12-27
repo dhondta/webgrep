@@ -65,6 +65,7 @@ Option | Description
 `--keep-files` | keep the downloaded files, for searching for another pattern without downloading again
 `-k` | do not verify TLS certificates
 `--timeout` | time to wait for a server that does not respond
+`--max-time`, `--max-size` | limits for the download of each resource
 `-d`, `--http-proxy`, `--https-proxy` | ignore or set the proxy
 
 The exit code is the one of `grep`: `0` for a match, `1` for no match and `2` for an error. WebGrep does not crawl: it does not follow the links to other pages.
