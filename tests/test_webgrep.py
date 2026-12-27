@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import types
+import zlib
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -959,3 +960,38 @@ def test_include_errors(web, monkeypatch, capsys, tmp_path):
     assert run(monkeypatch, capsys, tmp_path, "-r", "-o", "FLAG-[0-9]*", url) == (2, "")
     code, out = run(monkeypatch, capsys, tmp_path, "-r", "--include-errors", "-o", "FLAG-[0-9]*", url)
     assert (code, out) == (0, "FLAG-404\nFLAG-500\n")
+
+
+def make_pdf(text, title):
+    """ Make a minimal PDF with a compressed page. """
+    stream = zlib.compress("BT /F1 12 Tf 50 700 Td ({}) Tj ET".format(text).encode())
+    objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+               b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+               b"<</Length %d/Filter/FlateDecode>>stream\n%s\nendstream" % (len(stream), stream),
+               b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", b"<</Title(%s)>>" % title.encode()]
+    pdf, offsets = b"%PDF-1.4\n", []
+    for i, content in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (i, content)
+    xref = len(pdf)
+    pdf += b"xref\n0 7\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return pdf + b"trailer\n<</Size 7/Root 1 0 R/Info 6 0 R>>\nstartxref\n%d\n%%%%EOF\n" % xref
+
+
+@pytest.mark.skipif(shutil.which("pdftotext") is None, reason="pdftotext is required")
+@pytest.mark.parametrize("content_type", ["application/pdf", "application/octet-stream"])
+def test_pdf(web, monkeypatch, capsys, tmp_path, content_type):
+    pdf = make_pdf("FLAG-TEXT", "FLAG-TITLE")
+    url = web({"/": ("text/html", '<embed src="a.pdf">'), "/a.pdf": (content_type, pdf)})
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "-h", "-o", "FLAG-[A-Z]*", url)
+    assert code == 0
+    assert out.count("FLAG-TEXT") == 1
+    assert "FLAG-TITLE" in out
+
+
+def test_missing_tool_warning_once(site, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr("webgrep.__main__.shutil.which", lambda name: None)
+    monkeypatch.setattr(sys, "argv", ["webgrep", "-d", "--temp-dir", str(tmp_path / "webgrep"), "FLAG", site])
+    with pytest.raises(SystemExit):
+        main()
+    assert capsys.readouterr().err.count("libimage-exiftool-perl") == 1

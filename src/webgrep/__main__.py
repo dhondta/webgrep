@@ -51,9 +51,9 @@ MAX_TIME = 300  # seconds per download
 HANDLER_TIME = 60  # seconds per handler and resource
 MAX_SIZE = 100  # megabytes per download
 # MIME types of the local files that are handled, in addition to images
-LOCAL_TYPES = ["text/html", "text/css", "text/javascript", "application/javascript"]
+LOCAL_TYPES = ["application/pdf", "text/html", "text/css", "text/javascript", "application/javascript"]
 SCRIPT_TYPES = [t + "/" + s for t in ["application", "text"] for s in ["javascript", "x-javascript", "ecmascript"]]
-# types that do not tell anything about the content, in which case images are recognized from their first bytes
+# types that do not tell anything about the content, in which case images and PDF are recognized from their first bytes
 GENERIC_TYPES = ["", "application/octet-stream", "binary/octet-stream", "text/plain"]
 IMAGE_REGEX = re.compile(rb"\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF.{4}WEBP|II\*\0|MM\0\*|BM.{4}\0{4}", re.S)
 # same exit codes as grep
@@ -176,16 +176,23 @@ def tesseract(res):
     return b('\n').join(output)
 
 
-RESOURCE_TYPES = ['page', 'image', 'script', 'style']
+RESOURCE_TYPES = ['page', 'image', 'script', 'style', 'pdf']
 IMAGE_TOOLS = {
-    "exiftool": ('binary', get_cmd("exiftool"), "Binary required for getting image EXIF info ;\n consider running "
-                 "'sudo apt-get install libimage-exiftool-perl'"),
+    "exiftool": ('binary', get_cmd("exiftool"), "Binary required for getting metadata from images and PDF ;\n consider "
+                 "running 'sudo apt-get install libimage-exiftool-perl'"),
     "strings": ('binary', get_cmd("strings"), "Binary required for getting strings from downloaded files ;\n consider "
                 "running 'sudo apt-get install binutils'"),
     "steghide": ('binary', steghide, "Binary required for applying steganography on images ;\n consider running "
                  "'sudo apt-get install steghide'"),
     "tesseract": ('binary', tesseract, "Binary required for trying OCR on images ;\n consider running "
                   "'sudo apt-get install tesseract-ocr'"),
+}
+PDF_TOOLS = {
+    "exiftool": IMAGE_TOOLS["exiftool"],
+    "strings": IMAGE_TOOLS["strings"],
+    "pdftotext": ('binary', lambda r: run_tool("pdftotext", "-enc", "UTF-8", r.rel_fn, "-").stdout, "Binary "
+                  "required for getting text from PDF documents ;\n consider running "
+                  "'sudo apt-get install poppler-utils'"),
 }
 PAGE_PREPROCESSORS = {
     "inline-script": ('function', inline_items("script", attrs={'src': False}), None),
@@ -374,12 +381,14 @@ def get_type(mime, ext=""):
 
     :param mime: value of the Content-Type header
     :param ext: extension, for recognizing the scripts served with a wrong type
-    :return: page | image | script | style | other
+    :return: page | image | script | style | pdf | other
     """
     # some servers give several types
     mimes = [m.strip().lower() for m in mime.split(";")[0].split(",")]
     if any(m.startswith("image") for m in mimes):
         return "image"
+    if "application/pdf" in mimes or "application/x-pdf" in mimes:
+        return "pdf"
     if "text/css" in mimes:
         return "style"
     if any(m in SCRIPT_TYPES for m in mimes) or \
@@ -487,6 +496,10 @@ def page_links(soup):
             yield link['href']
     for item in soup.find_all("input", type=re.compile("^image$", re.I), src=True):
         yield item['src']
+    for item in soup.find_all("embed", src=True):
+        yield item['src']
+    for item in soup.find_all("object", data=True):
+        yield item['data']
     for item in soup.find_all("video", poster=True):
         yield item['poster']
     for item in soup.find_all(style=True):
@@ -675,7 +688,7 @@ class Session(requests.Session):
 
 class Resource(object):
     """ Class for downloading web page and its related resources and for grepping each downloaded data. """
-    grep_exclude = ["image"]
+    grep_exclude = ["image", "pdf"]  # binary, only the output of their tools is grepped
     headers = {'User-Agent': "Mozilla/5.0 (X11; Ubuntu; Linux x86_64;"
                              " rv:50.0) Gecko/20100101 Firefox/50.0",
                'Accept': "text/html,application/xhtml+xml,application/"
@@ -843,9 +856,11 @@ class Resource(object):
         """ Handle the scripts and style sheets of data URLs like the other ones. """
         header, content = getattr(self, "_embedded", ("", b""))
         rtype = get_type(header)
-        if self._error or rtype not in ["script", "style"]:
+        if self._error or rtype not in ["script", "style", "pdf"]:
             return
         self.type = rtype
+        if rtype == "pdf":
+            return
         self.content = decode_text(content, rtype, get_charset(header)).encode("utf-8", "replace")
         self.preprocess()
         with open(self.abs_fn, 'wb') as f:
@@ -908,11 +923,13 @@ class Resource(object):
         self._update_type()
         if not self._error:
             mime = resp.headers.get('Content-Type', "").split(";")[0].strip().lower()
-            if self.type in ["other", "undefined"] and mime in GENERIC_TYPES and IMAGE_REGEX.match(self.content):
-                logger.debug("> Image recognized from its content")
-                self.type = "image"
-            # images handled separately, no preprocessor applied
-            if self.type == "image":
+            if self.type in ["other", "undefined"] and mime in GENERIC_TYPES:
+                if IMAGE_REGEX.match(self.content):
+                    self.type = "image"
+                elif self.content.startswith(b"%PDF-"):
+                    self.type = "pdf"
+            # binary resources handled separately, no preprocessor applied
+            if self.type in self.grep_exclude:
                 with open(self.abs_fn, 'wb') as f:
                     f.write(self.content)
                 self.content = b""
@@ -1215,12 +1232,15 @@ def main():
     coloredlogs.install(args.verbose)
     logger.addFilter(neutralize_record)
     # attach tools and preprocessors to args
+    installed = {}
     for item in ['tools', 'preprocessors']:
         for res in RESOURCE_TYPES:
             a = '{}_{}'.format(res, item).upper()
             if a in globals():
-                setattr(args, a.lower(), [(k, v[1]) for k, v in globals()[a].items() \
-                                          if __installed(k, v[0], None if "-s" in (args.grep_opts or []) else v[2])])
+                for k, v in globals()[a].items():
+                    if k not in installed:  # a tool can apply to several types, but warn only once
+                        installed[k] = __installed(k, v[0], None if "-s" in args.grep_opts else v[2])
+                setattr(args, a.lower(), [(k, v[1]) for k, v in globals()[a].items() if installed[k]])
     # running the main stuff ;
     done = []
     try:
