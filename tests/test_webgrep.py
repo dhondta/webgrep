@@ -121,7 +121,7 @@ def test_regexp_option(site, monkeypatch, capsys, tmp_path):
 def test_shell_metacharacters_not_interpreted(site, monkeypatch, capsys, tmp_path):
     # the pattern and file names are passed to grep as arguments, never through a shell
     code, out = run(monkeypatch, capsys, tmp_path, "FLAG$(echo -PAGE)", site)
-    assert code == 0
+    assert code == 1
     assert "FLAG-PAGE" not in out
 
 
@@ -327,7 +327,7 @@ def test_tls_certificate_verified(tls_site, no_ca_bundle, monkeypatch, capsys, t
     url, _, requests_seen = tls_site
     requests_seen.clear()
     code, out = run(monkeypatch, capsys, tmp_path, "--cookie", "a=b", "FLAG", url)
-    assert code == 1
+    assert code == 2
     assert "FLAG-TLS" not in out
     # the request, hence the cookie, is not sent
     assert requests_seen == []
@@ -417,7 +417,7 @@ def test_cookie_same_origin_only(monkeypatch, capsys, tmp_path):
         for server in servers:
             server.shutdown()
             server.server_close()
-    assert code == 0
+    assert code == 1
     assert cookies == {
         (ports[0], "/"): "session=secret",
         (ports[0], "/a.png"): "session=secret",
@@ -519,7 +519,7 @@ def test_failing_handler_does_not_stop(site, monkeypatch, capsys, tmp_path):
 
 def test_bad_url_does_not_stop(site, monkeypatch, capsys, tmp_path):
     code, out = run(monkeypatch, capsys, tmp_path, "FLAG", "http://127.0.0.1:1/", site)
-    assert code == 1
+    assert code == 2
     assert "FLAG-PAGE" in out
 
 
@@ -576,3 +576,83 @@ def test_timeout(web, monkeypatch, capsys, tmp_path):
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "x"])
 def test_bad_timeout(monkeypatch, capsys, tmp_path, value):
     assert run(monkeypatch, capsys, tmp_path, "--timeout=" + value, "FLAG", "http://127.0.0.1:1/")[0] == 2
+
+
+@pytest.mark.parametrize("argv, expected", [
+    (["FLAG-PAGE", "{}"], 0),
+    (["NOTHING", "{}"], 1),
+    (["a\\(", "{}"], 2),
+    (["FLAG-PAGE", "{}nothing"], 2),
+    (["FLAG-PAGE", "{}", "{}nothing"], 2),
+    (["-q", "FLAG-PAGE", "{}", "{}nothing"], 0),
+    (["FLAG-PAGE"], 2),
+])
+def test_exit_code(site, monkeypatch, capsys, tmp_path, argv, expected):
+    assert run(monkeypatch, capsys, tmp_path, *[a.replace("{}", site) for a in argv])[0] == expected
+
+
+def test_exit_code_from_cache(site, monkeypatch, capsys, tmp_path):
+    for pattern, expected in [("FLAG-PAGE", 0), ("FLAG-PAGE", 0), ("NOTHING", 1)]:
+        assert run(monkeypatch, capsys, tmp_path, "--keep-files", pattern, site)[0] == expected
+
+
+def test_grep_error_once(site, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["webgrep", "-d", "-r", "--temp-dir", str(tmp_path / "webgrep"), "a\\(", site])
+    with pytest.raises(SystemExit):
+        main()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.count("grep: ") == 1
+
+
+@pytest.mark.parametrize("options, colored", [([], False), (["--color=always"], True), (["--colour", "never"], False)])
+def test_color(site, monkeypatch, capsys, tmp_path, options, colored):
+    monkeypatch.setattr(sys, "argv", ["webgrep", "-d", "--temp-dir", str(tmp_path / "webgrep"), "FLAG-PAGE", site] +
+                        options)
+    with pytest.raises(SystemExit):
+        main()
+    out = capsys.readouterr().out
+    assert ("\x1b[" in out) is colored
+    if not colored:  # exactly what grep outputs, without any additional line
+        assert out == "<p>Welcome to the FLAG-PAGE test</p>\n"
+
+
+def test_pattern_file(site, monkeypatch, capsys, tmp_path):
+    (tmp_path / "patterns").write_text("NOTHING\nFLAG-SCRIPT\n")
+    monkeypatch.chdir(tmp_path)
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "-f", "patterns", site)
+    assert code == 0
+    assert "FLAG-SCRIPT" in out and "FLAG-PAGE" not in out
+    assert run(monkeypatch, capsys, tmp_path, "-f", "missing", site)[0] == 2
+
+
+def test_empty_embedded_data(web, monkeypatch, capsys, tmp_path):
+    url = web({"/": ("text/html", '<p>FLAG</p><img src="data:,"><img src="data:image/png;base64,">')})
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "--include-headers", "-o", "FLAG", url)
+    assert code == 0
+    assert out == "FLAG\n"
+
+
+@pytest.mark.parametrize("argv", [
+    ["-o", "FLAG-PAGE", "{}", "{}style.css"],
+    ["FLAG-PAGE", "-o", "{}", "{}style.css"],
+    ["-o", "-e", "FLAG-PAGE", "{}", "{}style.css"],
+    ["{}", "-e", "FLAG-PAGE", "-o", "{}style.css"],
+])
+def test_argument_order(site, monkeypatch, capsys, tmp_path, argv):
+    code, out = run(monkeypatch, capsys, tmp_path, *[a.replace("{}", site) for a in argv])
+    assert code == 0
+    assert out == "FLAG-PAGE\n"
+
+
+def test_closed_output(site, tmp_path):
+    read, write = os.pipe()
+    os.close(read)
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    p = subprocess.run([sys.executable, "-m", "webgrep", "-d", "-s", "-r", "--temp-dir", str(tmp_path / "webgrep"),
+                        "FLAG", site], stdout=write, stderr=subprocess.PIPE, env={**os.environ, "PYTHONPATH": src},
+                       timeout=60)
+    os.close(write)
+    assert p.returncode == 2
+    assert b"BrokenPipe" not in p.stderr and b"Broken pipe" not in p.stderr
+    assert not (tmp_path / "webgrep").exists()

@@ -96,9 +96,12 @@ Output control:
   -I                    equivalent to --binary-files=without-match
   -L, --files-without-match
                         print only names of FILEs containing no match
-  -l, --files-with-match
+  -l, --files-with-matches
                         print only names of FILEs containing matches
   -c, --count           print only a count of matching lines per FILE
+  --color WHEN, --colour WHEN
+                        color the matches ;
+                        WHEN is 'always', 'never', or 'auto' (default, only on a terminal)
   -T, --initial-tab     make tabs line up (if needed)
   -Z, --null            print 0 byte after FILE name
 

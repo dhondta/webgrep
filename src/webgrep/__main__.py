@@ -45,6 +45,8 @@ Examples:
 
 # -------------------- CONSTANTS SECTION --------------------
 TIMEOUT = 30
+# same exit codes as grep
+EXIT_MATCH, EXIT_NO_MATCH, EXIT_ERROR = 0, 1, 2
 BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
 CSS_CHARSET_REGEX = re.compile(rb'^@charset "([^"]+)";')
 CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
@@ -55,6 +57,7 @@ LOG_FORMAT = '%(asctime)s [%(levelname)s] %(message)s'
 PROXIES = getproxies() or {k.split('_')[0].lower(): os.environ[k] for k in ['HTTP_PROXY', 'HTTPS_PROXY', 'FTP_PROXY'] \
                            if k in os.environ.keys()}
 CACHE_FILE = "cache.json"
+PATTERN_FILE = ".patterns"
 
 
 # -------------------- HANDLERS SECTION ---------------------
@@ -304,6 +307,24 @@ def get_origin(url):
     return parsed.scheme, parsed.host, parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme)
 
 
+def color_enabled(when):
+    """ Determine whether grep has to color its output, as it cannot check by itself: its output is captured.
+
+    :param when: always | never | auto (only when writing to a terminal)
+    """
+    return when == "always" or when == "auto" and sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+
+
+def output(text):
+    """ Write the output of grep as is. """
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:  # e.g. with '| head'
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        globals()['__exit_handler'](code=EXIT_ERROR)
+
+
 def positive_float(value):
     """ Argparse type for a strictly positive number. """
     number = float(value)
@@ -465,7 +486,6 @@ class Resource(object):
         self.netloc = parsed.netloc
         self._download = True
         self._error = False
-        self.tls_error = False
         self._raw_data = 0
         self._main = parent is None or parsed.scheme == "data"
         self._same_origin = parent is None or self.base == parent.base or parsed.scheme == 'data'  # i.e. embedded image
@@ -521,6 +541,11 @@ class Resource(object):
         self._cache()
         del self
         gc.collect()
+
+    @property
+    def failed(self):
+        """ Whether the resource could not be retrieved. """
+        return self._error
 
     def _allowed(self):
         """ Handle only same-origin or also external resources. """
@@ -647,7 +672,7 @@ class Resource(object):
             # only skip this resource, so that the others are still grepped
             logger.error("Failed to get {} (TLS error: {}) ; use '-k' to skip certificate verification"
                          .format(self.url, e))
-            self._error = self.tls_error = True
+            self._error = True
             self._update_type()
             return self
         # attach HTTP headers if they are to be grepped
@@ -695,9 +720,11 @@ class Resource(object):
         """ Call built-in grep command on the downloaded resource then remove it. """
         if not self._allowed() or self._error or self.type in self.grep_exclude: # or not hasattr(self, "type")
             return self
+        if not exists(self.abs_fn):  # no content, e.g. with "data:,"
+            return self
         logger.debug("> Grepping {}".format(self.abs_fn))
         # make the command from input arguments
-        tokens = ['grep', '--color=always']
+        tokens = ['grep', '--color=' + ["never", "always"][color_enabled(args.color)]]
         if hasattr(args, "grep_opts"):
             tokens.extend(args.grep_opts or [])
         if hasattr(args, "pattern") and args.pattern is not None:
@@ -705,9 +732,18 @@ class Resource(object):
         tokens.append(self.rel_fn)
         # then execute it ; no shell, as the file name is derived from a URL that a Web page controls
         logger.debug(">> Command: {}".format(tokens))
-        out = Popen(tokens, stdout=PIPE, stderr=STDOUT, cwd=args.tmp).communicate()[0]
+        p = Popen(tokens, stdout=PIPE, stderr=PIPE, cwd=args.tmp)
+        out, err = p.communicate()
+        if p.returncode == EXIT_MATCH:
+            args.matched = True
+        elif p.returncode != EXIT_NO_MATCH:
+            args.failed = True
+        err = err.decode('utf-8', 'replace')
+        if err and err not in args.grep_errors:  # e.g. a bad pattern gives the same error for each resource
+            args.grep_errors.append(err)
+            sys.stderr.write(err)
         if len(out) > 0:
-            print(out.decode('utf-8', 'replace'))
+            output(out.decode('utf-8', 'replace'))
         return self
 
     def handle(self):
@@ -720,13 +756,11 @@ class Resource(object):
         if not self._allowed() or self._error:
             return self
         # check for headers if they are to be included
-        if args.inc_headers:
+        if args.inc_headers and hasattr(self, "resp_headers"):  # not set for embedded or cached resources
             with Resource("data:other/headers;none,...", self) as res:
                 if not hasattr(res, "content"):  # not in cache
-                    # 'resp_headers' does not exist when --keep-files was used as the resource is not downloaded again
-                    if hasattr(self, "resp_headers"):  # download performed
-                        with open(res.abs_fn, 'wb') as f:
-                            f.write(b('\n'.join(": ".join(item) for item in self.resp_headers.items())))
+                    with open(res.abs_fn, 'wb') as f:
+                        f.write(b('\n'.join(": ".join(item) for item in self.resp_headers.items())))
                 res.grep()
         # then, derive new resources by applying available tools as defined in the global constants (see HANDLERS
         #  SECTION above)
@@ -792,7 +826,7 @@ class Resource(object):
 def main():
     global logger, session, args, url
     # bind termination signal (Ctrl+C) to exit handler
-    signal.signal(signal.SIGINT, __exit_handler)
+    signal.signal(signal.SIGINT, lambda *_: __exit_handler(code=130))
     parser = argparse.ArgumentParser(
         prog="webgrep", description=__doc__, add_help=False,
         usage="%(prog)s [OPTION]... PATTERN [URL]...",
@@ -803,7 +837,7 @@ def main():
     regex = parser.add_argument_group("Regexp selection and interpretation")
     regex_pat = regex.add_mutually_exclusive_group()
     regex_pat.add_argument("-e", "--regexp", action=ArgCollectOption, help="use PATTERN for matching")
-    regex_pat.add_argument("-f", "--file", action=ArgCollectOption, help="obtain PATTERN from FILE")
+    regex_pat.add_argument("-f", "--file", dest="pattern_file", metavar="FILE", help="obtain PATTERN from FILE")
     regex_type = regex.add_mutually_exclusive_group()
     regex_type.add_argument("-E", "--extended-regexp", dest="grep_opts", const="-E", action="append_const",
                             help="PATTERN is an extended regular expression (ERE)")
@@ -865,10 +899,13 @@ def main():
     output_match = output.add_mutually_exclusive_group()
     output_match.add_argument("-L", "--files-without-match", dest="grep_opts", const="-L", action="append_const",
                               help="print only names of FILEs containing no match")
-    output_match.add_argument("-l", "--files-with-match", dest="grep_opts", const="-l", action="append_const",
+    output_match.add_argument("-l", "--files-with-matches", dest="grep_opts", const="-l", action="append_const",
                               help="print only names of FILEs containing matches")
     output.add_argument("-c", "--count", dest="grep_opts", const="-c", action="append_const",
                         help="print only a count of matching lines per FILE")
+    output.add_argument("--color", "--colour", dest="color", metavar="WHEN", choices=["always", "never", "auto"],
+                        default="auto", help="color the matches ;\nWHEN is 'always', 'never', or 'auto' (default, only "
+                        "on a terminal)")
     output.add_argument("-T", "--initial-tab", dest="grep_opts", const="-T", action="append_const",
                         help="make tabs line up (if needed)")
     output.add_argument("-Z", "--null", dest="grep_opts", const="-Z", action="append_const",
@@ -880,8 +917,8 @@ def main():
                          help="print NUM lines of trailing context")
     context.add_argument("-C", "--context", dest="C", metavar="NUM", type=int, action=ArgCollectOption,
                          help="print NUM lines of output context")
-    regex_pat.add_argument("pattern", metavar="PATTERN", nargs='?', default=None, help=argparse.SUPPRESS)
-    parser.add_argument("url", metavar="URL", nargs='+', help=argparse.SUPPRESS)
+    # the first one is PATTERN unless -e or -f is used
+    parser.add_argument("url", metavar="PATTERN [URL]", nargs='*', help=argparse.SUPPRESS)
     # ----- START new arguments -----
     web = parser.add_argument_group("Web options")
     web.add_argument("-r", "--local-resources", dest="inc_local", action="store_true",
@@ -899,15 +936,31 @@ def main():
     web.add_argument("--http-proxy", dest="http", action=ProxySetting, help="manually set the HTTP proxy")
     web.add_argument("--https-proxy", dest="https", action=ProxySetting, help="manually set the HTTPS proxy")
     # ----- END new arguments -----
-    args = parser.parse_args()
-    args.cache = None
-    if args.pattern is None and (args.grep_opts is None or "--file" not in args.grep_opts and \
-       "--regexp" not in args.grep_opts):
-        parser.error("no pattern provided")
+    args = parser.parse_intermixed_args()
+    args.cache, args.matched, args.failed, args.grep_errors, args.pattern = None, False, False, [], None
+    args.grep_opts = getattr(args, "grep_opts", None) or []
+    patterns = None
+    if args.pattern_file is not None:
+        # read it now, as grep is run many times and from another folder
+        try:
+            with open(0 if args.pattern_file == "-" else args.pattern_file, 'rb') as f:
+                patterns = f.read()
+        except OSError as e:
+            parser.error("{}: {}".format(args.pattern_file, e.strerror))
+    elif "--regexp" not in args.grep_opts:
+        if len(args.url) == 0:
+            parser.error("no pattern provided")
+        args.pattern = args.url.pop(0)
+    if len(args.url) == 0:
+        parser.error("no URL provided")
     try:
         args.tmp = prepare_temp_dir(args.tmp, args.keep)
     except OSError as e:
         parser.error(str(e))
+    if patterns is not None:
+        with open(join(args.tmp, PATTERN_FILE), 'wb') as f:
+            f.write(patterns)
+        args.grep_opts += ["--file", PATTERN_FILE]
     if args.keep:
         try:
             args.cache_file = join(args.tmp, CACHE_FILE)
@@ -937,7 +990,7 @@ def main():
                 setattr(args, a.lower(), [(k, v[1]) for k, v in globals()[a].items() \
                                           if __installed(k, v[0], None if "-s" in (args.grep_opts or []) else v[2])])
     # running the main stuff ;
-    done, code = [], 0
+    done = []
     try:
         session = requests.Session()
         session.mount("file://", LocalFileAdapter())
@@ -960,17 +1013,19 @@ def main():
             try:
                 with Resource(url) as page:
                     page.grep().handle()
-                    if page.tls_error:
-                        code = 1
+                    if page.failed:
+                        args.failed = True
             except Exception as e:  # go on with the next URL
                 logger.error("Failed to process {} ({})".format(url, e))
                 logger.debug("Traceback:", exc_info=True)
-                code = 1
+                args.failed = True
     except Exception as e:
         logger.exception("Unexpected error: {}".format(str(e)))
-        __exit_handler(code=1)
+        __exit_handler(code=EXIT_ERROR)
     # gracefully close after running the main stuff
-    __exit_handler(code=code)
+    if args.failed and not (args.matched and "-q" in args.grep_opts):
+        __exit_handler(code=EXIT_ERROR)
+    __exit_handler(code=EXIT_MATCH if args.matched else EXIT_NO_MATCH)
 
 
 if __name__ == '__main__':
