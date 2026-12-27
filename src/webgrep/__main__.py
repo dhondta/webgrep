@@ -17,6 +17,8 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
+import time
 import urllib3
 from contextlib import contextmanager, nullcontext
 from email.message import Message
@@ -48,6 +50,7 @@ Examples:
 # -------------------- CONSTANTS SECTION --------------------
 TIMEOUT = 30    # seconds without any data
 MAX_TIME = 300  # seconds per download
+JOBS = 4         # parallel downloads
 HANDLER_TIME = 60  # seconds per handler and resource
 MAX_SIZE = 100  # megabytes per download
 # MIME types of the local files that are handled, in addition to images
@@ -249,10 +252,16 @@ def time_limit(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
-def read_body(resp):
-    """ Read the body of a response, up to the maximum size (once decompressed). """
+def read_body(resp, deadline):
+    """ Read the body of a response, up to the maximum size (once decompressed).
+
+    :param resp: response
+    :param deadline: time after which to give up ; this only matters in a thread, where 'time_limit' does not apply
+    """
     chunks, size = [], 0
     for chunk in resp.iter_content(65536):
+        if time.monotonic() > deadline:
+            raise LimitExceeded("too long")
         size += len(chunk)
         if size > args.max_size * 1000000:
             raise LimitExceeded("larger than {:g} MB".format(args.max_size))
@@ -396,6 +405,48 @@ def get_proxies(url):
     return {**requests.utils.get_environ_proxies(url), **args.proxies}
 
 
+def fetch(link, page):
+    """ Download a resource. This does not change any state, as it can run in a thread.
+
+    :param link: URL of the resource
+    :param page: URL requested by the user, which the resource is needed for
+    :return: request, response and content of the response
+    """
+    deadline = time.monotonic() + args.max_time
+    req = requests.Request('GET', link, headers={**Resource.headers, **args.headers}).prepare()
+    # the cookie is meant for the requested URL ; do not leak it to the other sites that the page refers to
+    if get_origin(req.url) != get_origin(page):
+        req.headers.pop('Cookie', None)
+    with session.send(req, proxies=get_proxies(req.url), verify=args.verify, timeout=args.timeout, stream=True) as resp:
+        return req, resp, read_body(resp, deadline) if accept_response(resp) else b""
+
+
+def accept_response(resp):
+    """ Whether the body of a response is to be grepped. """
+    return resp.status_code == 200 or args.inc_errors and resp.status_code >= 400
+
+
+class Download(threading.Thread):
+    """ Download in the background. As a daemon, it does not prevent from exiting if the server is stuck. """
+    def __init__(self, link, page):
+        super().__init__(daemon=True)
+        self._params, self._result, self._error = (link, page), None, None
+        self.start()
+
+    def run(self):
+        try:
+            self._result = fetch(*self._params)
+        except Exception as e:
+            self._error = e
+
+    def result(self):
+        """ Wait for the download to complete. """
+        self.join()
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
 def get_type(mime, ext=""):
     """ Get the resource type corresponding to a MIME type.
 
@@ -537,6 +588,14 @@ def style_links(content):
         link = link.strip().strip(b"\'\"").decode("utf-8", "replace")
         if not link.startswith("#"):  # exclude anchor tags
             yield link
+
+
+def positive_int(value):
+    """ Argparse type for a strictly positive integer. """
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive number: {}".format(value))
+    return number
 
 
 def positive_float(value):
@@ -719,8 +778,9 @@ class Resource(object):
                'DNT': "1",
                'Upgrade-Insecure-Requests': "1"}
 
-    def __init__(self, rurl, parent=None, rtype=None):
+    def __init__(self, rurl, parent=None, rtype=None, background=None):
         self.url = rurl
+        self._background = background  # download already started
         self._rtype = rtype  # known from the parent, whatever the Content-Type
         self.parent = parent
         self.path = rurl  # URL from which the relative links are resolved
@@ -791,11 +851,6 @@ class Resource(object):
         """ Whether the resource could not be retrieved. """
         return self._error
 
-    @staticmethod
-    def _accept(resp):
-        """ Whether the body of a response is to be grepped. """
-        return resp.status_code == 200 or args.inc_errors and resp.status_code >= 400
-
     def _allowed(self):
         """ Handle only same-origin or also external resources. """
         return self._main or args.inc_all or (args.inc_local and self._same_origin)
@@ -820,27 +875,51 @@ class Resource(object):
         if commonpath([tmp, realpath(self.abs_fn)]) != tmp:
             raise ValueError("{} is outside of the temporary folder".format(self.abs_fn))
 
-    def _follow(self, link, rtype=None):
-        """ Grep and handle a resource that this one refers to. A failure is reported, but does not prevent the other
-         resources from being processed. """
-        try:
-            target = urljoin(self.path, link.strip())
-            # skip e.g. blob:... or about:blank and, like browsers, local files unless the page is local too
-            if urlparse(target).scheme not in ["http", "https", "data"] + ["file"] * self.base.startswith("file:"):
-                logger.debug("> Skipping {}".format(target))
-                return
-            # process each resource once per page, even if it is used several times
-            if not target.startswith("data:"):
-                target = urldefrag(target).url
-            if target in args.seen:
-                logger.debug("> Already processed {}".format(target))
-                return
-            args.seen.add(target)
-            with Resource(target, self, rtype) as res:
-                res.grep().handle()
-        except Exception as e:
-            logger.error("Failed to process {} ({})".format(link[:200], e))
-            logger.debug("Traceback:", exc_info=True)
+    def _resolve(self, link):
+        """ Get the URL of a resource that this one refers to, or None if it is not to be processed. """
+        target = urljoin(self.path, link.strip())
+        # skip e.g. blob:... or about:blank and, like browsers, local files unless the page is local too
+        if urlparse(target).scheme not in ["http", "https", "data"] + ["file"] * self.base.startswith("file:"):
+            logger.debug("> Skipping {}".format(target))
+            return
+        # process each resource once per page, even if it is used several times
+        if not target.startswith("data:"):
+            target = urldefrag(target).url
+        if target in args.seen:
+            logger.debug("> Already processed {}".format(target))
+            return
+        args.seen.add(target)
+        return target
+
+    def _follow(self, links, rtype=None):
+        """ Grep and handle the resources that this one refers to, in the order of the links. Meanwhile, the next ones
+         are downloaded in the background. A failure is reported, but does not prevent the others from being processed.
+
+        :param links: links as found in the resource
+        :param rtype: type of the resources, if known
+        """
+        targets, downloads = [], {}
+        for link in links:
+            try:
+                target = self._resolve(link)
+            except ValueError as e:
+                logger.error("Bad link {} ({})".format(link[:200], e))
+                continue
+            if target is not None:
+                targets.append(target)
+        for i, target in enumerate(targets):
+            # only start a few downloads in advance, as their content is kept in memory
+            for j in range(i, min(i + args.jobs, len(targets))) if args.jobs > 1 else []:
+                if j not in downloads:
+                    parsed = urlparse(targets[j])
+                    allowed = args.inc_all or args.inc_local and "{0.scheme}://{0.netloc}".format(parsed) == self.base
+                    downloads[j] = Download(targets[j], url) if parsed.scheme in ["http", "https"] and allowed else None
+            try:
+                with Resource(target, self, rtype, downloads.pop(i, None)) as res:
+                    res.grep().handle()
+            except Exception as e:
+                logger.error("Failed to process {} ({})".format(target[:200], e))
+                logger.debug("Traceback:", exc_info=True)
 
     def _is_text(self):
         """ Check whether the downloaded content is text, as binary content must be kept as is. """
@@ -909,15 +988,9 @@ class Resource(object):
         if not self._allowed():
             return self
         logger.debug("> Downloading {}".format(self.url))
-        req = requests.Request('GET', self.url, headers={**self.headers, **args.headers}).prepare()
-        # the cookie is meant for the requested URL ; do not leak it to the other sites that the page refers to
-        if get_origin(req.url) != get_origin(url):
-            req.headers.pop('Cookie', None)
         try:
-            with time_limit(args.max_time), \
-                 session.send(req, proxies=get_proxies(req.url), verify=args.verify, timeout=args.timeout,
-                              stream=True) as resp:
-                self.content = read_body(resp) if self._accept(resp) else b""
+            with time_limit(args.max_time):
+                req, resp, self.content = self._background.result() if self._background else fetch(self.url, url)
         except (requests.exceptions.ProxyError, requests.exceptions.SSLError) as e:
             # only skip this resource, so that the others are still grepped ; when a proxy fails, never send the request
             #  directly, as this could reveal the IP address of the user
@@ -940,7 +1013,7 @@ class Resource(object):
         self.path = resp.url
         if self.parent is None:
             self.base = "{0.scheme}://{0.netloc}".format(urlparse(resp.url))
-        self._error = not self._accept(resp)
+        self._error = not accept_response(resp)
         self._update_type()
         if not self._error:
             mime = resp.headers.get('Content-Type', "").split(";")[0].strip().lower()
@@ -1044,16 +1117,13 @@ class Resource(object):
                 return
             if not hasattr(self, "soup"):
                 self._parse()
-            for link in page_links(self.soup):
-                self._follow(link)
+            self._follow(page_links(self.soup))
         elif self.type == "style":
-            for link in style_links(self.content):
-                self._follow(link)
+            self._follow(style_links(self.content))
 
         if args.source_maps and self.type in ["script", "style"]:
             links = SOURCEMAP_REGEX.findall(self.content)[-1:]  # only the last one is valid
-            for link in links:
-                self._follow(link.decode("utf-8", "replace"), "sourcemap")
+            self._follow([link.decode("utf-8", "replace") for link in links], "sourcemap")
 
     def preprocess(self):
         """ Preprocess the resource according to its type. """
@@ -1205,6 +1275,8 @@ def main():
                      help="give up on a resource not downloaded after this time (default: {})".format(MAX_TIME))
     web.add_argument("--max-size", metavar="MB", type=positive_float, default=MAX_SIZE,
                      help="give up on a resource larger than this size (default: {})".format(MAX_SIZE))
+    web.add_argument("--jobs", metavar="NUM", type=positive_int, default=JOBS,
+                     help="number of parallel downloads (default: {})".format(JOBS))
     web = parser.add_argument_group("Proxy settings (by default, system proxy settings are used)")
     web.add_argument("-d", "--disable-proxy", dest="proxy", action="store_false", help="manually disable proxy")
     web.add_argument("--http-proxy", dest="http", action=ProxySetting, help="manually set the HTTP proxy")

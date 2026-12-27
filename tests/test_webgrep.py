@@ -1022,3 +1022,52 @@ def test_extract_sources_from_sections():
 def test_bad_source_map(web, monkeypatch, capsys, tmp_path):
     url = web({"/a.js": ("text/javascript", 'var a="FLAG";\n//# sourceMappingURL=a.map'), "/a.map": ("text/html", "x")})
     assert run(monkeypatch, capsys, tmp_path, "-r", "--source-maps", "-o", "FLAG", url + "/a.js") == (0, "FLAG\n")
+
+
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_parallel_downloads(web, monkeypatch, capsys, tmp_path, jobs):
+    lock, state = threading.Lock(), {"running": 0, "max": 0}
+
+    def script(i):
+        def _script():
+            with lock:
+                state["running"] += 1
+                state["max"] = max(state["max"], state["running"])
+            time.sleep(0.3 if i == 0 else 0.1)  # the first one completes last
+            with lock:
+                state["running"] -= 1
+            return "text/javascript", 'var a="FLAG-{}";'.format(i)
+        return _script
+    url = web({"/": ("text/html", "".join('<script src="{}.js"></script>'.format(i) for i in range(8))),
+               **{"/{}.js".format(i): script(i) for i in range(8)}})
+    code, out = run(monkeypatch, capsys, tmp_path, "--jobs", str(jobs), "-r", "-o", "FLAG-[0-9]", url)
+    assert code == 0
+    assert out.split() == ["FLAG-{}".format(i) for i in range(8)]  # the order is kept
+    assert state["max"] == 1 if jobs == 1 else 2 <= state["max"] <= jobs
+
+
+def test_no_background_download_of_other_origin(web, monkeypatch, capsys, tmp_path):
+    seen = []
+    other = web({"/a.js": lambda: seen.append(1)})
+    page = '<script src="{}/a.js"></script><script src="last.js"></script>'.format(other)
+    url = web({"/": ("text/html", page), **LAST})
+    assert run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)[0] == 0
+    assert seen == []
+
+
+def test_max_time_in_background(web, monkeypatch, capsys, tmp_path):
+    release = threading.Event()
+    url = web({"/": ("text/html", '<script src="slow.js"></script><script src="last.js"></script>'), **LAST,
+               "/slow.js": lambda: release.wait(10) and None})
+    start = time.monotonic()
+    try:
+        code, out = run(monkeypatch, capsys, tmp_path, "--max-time", "1", "-r", "FLAG", url)
+    finally:
+        release.set()
+    assert time.monotonic() - start < 8
+    assert (code, "FLAG-LAST" in out) == (0, True)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "x"])
+def test_bad_jobs(monkeypatch, capsys, tmp_path, value):
+    assert run(monkeypatch, capsys, tmp_path, "--jobs=" + value, "FLAG", "http://127.0.0.1:1/")[0] == 2
