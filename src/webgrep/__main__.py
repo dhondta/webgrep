@@ -2,6 +2,7 @@
 import argparse
 import base64
 import bs4
+import codecs
 import coloredlogs
 import gc
 import jsbeautifier
@@ -15,6 +16,7 @@ import signal
 import sys
 import tempfile
 import urllib3
+from email.message import Message
 from os.path import basename, commonpath, dirname, exists, join, lexists, realpath, splitext
 from subprocess import call, Popen, PIPE, STDOUT
 from urllib.parse import unquote, urlparse, urljoin
@@ -42,6 +44,8 @@ Examples:
 
 
 # -------------------- CONSTANTS SECTION --------------------
+BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
+CSS_CHARSET_REGEX = re.compile(rb'^@charset "([^"]+)";')
 CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
 DATE_FORMAT = '%H:%M:%S'
 DEVNULL = open(os.devnull, 'w')
@@ -227,6 +231,48 @@ def check_temp_dir(path):
             raise PermissionError("temporary folder {} is owned by another user".format(path))
     if st.st_mode & 0o002:
         raise PermissionError("temporary folder {} is writable by any user".format(path))
+
+
+def decode_text(data, rtype=None, charset=None):
+    """ Decode the content of a text resource.
+
+    :param data: raw content
+    :param rtype: resource type
+    :param charset: charset declared in the HTTP headers, if any
+    :return: decoded content
+    """
+    def _decode(encoding, errors="strict"):
+        try:
+            return data.decode(encoding, errors)
+        except (LookupError, ValueError):  # unknown charset or invalid content
+            return
+    # a byte order mark takes precedence over any declared charset
+    for bom, encoding in BOMS:
+        if data.startswith(bom):
+            return data.decode(encoding, "replace")
+    # then come the HTTP headers and the charset declared in the resource itself
+    declared = [charset]
+    if rtype == "page":
+        declared.append(bs4.dammit.EncodingDetector.find_declared_encoding(data, is_html=True))
+    elif rtype == "style":
+        m = CSS_CHARSET_REGEX.search(data)
+        declared.append(m and m.group(1).decode("latin-1"))
+    # a declaration readable as ASCII cannot be in UTF-16 or UTF-32
+    if (declared[-1] or "").lower().startswith(("utf-16", "utf-32")) and len(declared) > 1:
+        declared.pop()
+    declared = [c for c in declared if c and _decode(c, "replace") is not None]
+    # a wrong charset may be declared, hence UTF-8 is tried before replacing invalid bytes
+    for encoding in declared[:1] + ["utf-8"]:
+        text = _decode(encoding)
+        if text is not None:
+            return text
+    if declared:
+        return _decode(declared[0], "replace")
+    if rtype == "page":
+        text = bs4.dammit.UnicodeDammit(data, is_html=True).unicode_markup
+        if text is not None:
+            return text
+    return data.decode("latin-1")
 
 
 def prepare_temp_dir(path=None, keep=False):
@@ -435,11 +481,26 @@ class Resource(object):
                 args.cache.setdefault(url, {})
                 args.cache[url][self.rel_fn] = self.type
 
+    def _charset(self):
+        """ Get the charset from the Content-Type header, if any. """
+        msg = Message()
+        msg['Content-Type'] = self.response.headers.get('Content-Type', "")
+        return msg.get_content_charset()
+
     def _check_path(self):
         """ Ensure that the resource is saved inside the temporary folder, also when following symbolic links. """
         tmp = realpath(args.tmp)
         if commonpath([tmp, realpath(self.abs_fn)]) != tmp:
             raise ValueError("{} is outside of the temporary folder".format(self.abs_fn))
+
+    def _is_text(self):
+        """ Check whether the downloaded content is text, as binary content must be kept as is. """
+        if self.type in ["page", "script", "style"] or self._charset():
+            return True
+        if self.type == "undefined":  # no Content-Type, e.g. with a local file
+            return self.content.startswith(tuple(bom for bom, _ in BOMS)) or b"\0" not in self.content
+        mime = self.response.headers['Content-Type'].split(';')[0].strip().lower()
+        return mime.startswith("text/") or mime.endswith(("json", "xml", "javascript"))
 
     def _load(self):
         """ Resource loading for use with '--keep-files', allowing to re-grep on different keywords without
@@ -515,9 +576,12 @@ class Resource(object):
                 self.content = ''
             # other types of resources are handled with preprocessors
             else:
-                self.content = resp.text.encode(resp.encoding) if resp.encoding is not None else resp.text
+                self.content = resp.content
+                # preprocessors, tools and grep all expect UTF-8
+                if self._is_text():
+                    self.content = decode_text(self.content, self.type, self._charset()).encode("utf-8", "replace")
                 if self.type == "page":
-                    self.soup = bs4.BeautifulSoup(self.content, 'html.parser')
+                    self.soup = bs4.BeautifulSoup(self.content, 'html.parser', from_encoding="utf-8")
                 self.preprocess()
                 with open(self.abs_fn, 'wb') as f:
                     f.write(b(self.content))
@@ -545,7 +609,7 @@ class Resource(object):
         logger.debug(">> Command: {}".format(tokens))
         out = Popen(tokens, stdout=PIPE, stderr=STDOUT, cwd=args.tmp).communicate()[0]
         if len(out) > 0:
-            print(out.decode('utf-8'))
+            print(out.decode('utf-8', 'replace'))
         return self
 
     def handle(self):
@@ -585,7 +649,7 @@ class Resource(object):
             if not args.inc_local and not args.inc_all:
                 return
             if not hasattr(self, "soup"):
-                self.soup = bs4.BeautifulSoup(self.content, 'html.parser')
+                self.soup = bs4.BeautifulSoup(self.content, 'html.parser', from_encoding="utf-8")
             # download images
             for img in self.soup.find_all("img", src=True):
                 with Resource(urljoin(self.path, img['src']), self) as res:

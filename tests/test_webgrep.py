@@ -6,12 +6,12 @@ import re
 import sys
 import tempfile
 import threading
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import main, prepare_temp_dir, safe_path
+from webgrep.__main__ import decode_text, main, prepare_temp_dir, safe_path
 
 
 # 1x1 transparent PNG
@@ -217,3 +217,69 @@ def test_keep_files_with_another_url(site, monkeypatch, capsys, tmp_path, host):
     for flag in ["FLAG-CACHED", "FLAG-INLINE-SCRIPT", "FLAG-SCRIPT"]:
         assert flag in out
     assert "FLAG-PAGE" not in out
+
+
+HTML, JS, CSS = "<html><body><p>FLAG {}</p></body></html>", 'var a="FLAG {}";', '.a{{content:"FLAG {}"}}'
+
+
+@pytest.fixture
+def serve():
+    """ Serve a single response with the given Content-Type and body. """
+    servers = []
+    def _serve(content_type, body):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        servers.append(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=servers[-1].serve_forever, args=(0.01, ), daemon=True).start()
+        return "http://127.0.0.1:{}/".format(servers[-1].server_address[1])
+    yield _serve
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("content_type, template, word, encoding", [
+    ("text/html; charset=iso-8859-1", HTML, "caf\u00e9", "latin-1"),
+    ("text/html; charset=windows-1251", HTML, "\u043f\u0440\u0438\u0432\u0435\u0442", "cp1251"),
+    ('text/html; charset="Shift_JIS"', HTML, "\u65e5\u672c\u8a9e", "shift_jis"),
+    ("text/html; charset=utf-8", HTML, "caf\u00e9", "utf-8"),
+    ("text/html", HTML, "caf\u00e9", "utf-8"),
+    ("text/html", "<meta charset=windows-1251>" + HTML, "\u043f\u0440\u0438\u0432\u0435\u0442", "cp1251"),
+    ("text/html", HTML, "caf\u00e9", "utf-16"),
+    # wrong or unknown charset
+    ("text/html; charset=us-ascii", HTML, "caf\u00e9", "utf-8"),
+    ("text/html; charset=foo", HTML, "caf\u00e9", "utf-8"),
+    ("text/html; charset=hex", HTML, "caf\u00e9", "utf-8"),
+    ("text/javascript; charset=iso-8859-1", JS, "caf\u00e9", "latin-1"),
+    ("text/javascript", JS, "caf\u00e9", "latin-1"),
+    ("text/javascript", JS, "caf\u00e9", "utf-8"),
+    ("text/css; charset=iso-8859-1", CSS, "caf\u00e9", "latin-1"),
+    ("text/css", '@charset "windows-1251";' + CSS, "\u043f\u0440\u0438\u0432\u0435\u0442", "cp1251"),
+    ("text/plain; charset=windows-1251", "FLAG {}", "\u043f\u0440\u0438\u0432\u0435\u0442", "cp1251"),
+])
+def test_charset(serve, monkeypatch, capsys, tmp_path, content_type, template, word, encoding):
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+    url = serve(content_type, template.format(word).encode(encoding))
+    code, out = run(monkeypatch, capsys, tmp_path, "-o", "FLAG " + word, url)
+    assert code == 0
+    assert out.strip() == "FLAG " + word
+
+
+def test_invalid_bytes_replaced():
+    assert decode_text(b"\xef\xf0\x98", charset="cp1251") == "\u043f\u0440\ufffd"
+
+
+def test_binary_content_unchanged(serve, monkeypatch, capsys, tmp_path):
+    data = b"%PDF-1.7 FLAG " + bytes(range(256))
+    url = serve("application/pdf", data)
+    code, _ = run(monkeypatch, capsys, tmp_path, "--keep-files", "-a", "FLAG", url)
+    assert code == 0
+    assert (tmp_path / "webgrep" / url.split("/")[2] / "index.html").read_bytes() == data

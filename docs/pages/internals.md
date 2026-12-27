@@ -48,4 +48,6 @@ The images referenced in the style sheets are also processed. See [Extending Web
 
 ## Grepping
 
+Text resources are converted to UTF-8 when they are downloaded, so that a pattern matches whatever the original charset. The charset comes from the byte order mark, the `Content-Type` header, then the resource itself (`<meta>` tag or `@charset` rule). Without a valid one, UTF-8 is tried first. Images and other binary files are kept as is.
+
 Each resource is grepped by running `grep` with the options given to `webgrep`, in the temporary folder. The pattern and the file name are passed to `grep` as separate arguments, never through a shell: the file names are derived from URLs that the Web page controls.
