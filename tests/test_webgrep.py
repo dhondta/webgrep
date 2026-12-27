@@ -697,3 +697,33 @@ def test_unreachable_proxy(proxied, monkeypatch, capsys, tmp_path):
     assert grep("--http-proxy", "http://127.0.0.1:1", direct) == (2, "")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
     assert grep(direct) == (2, "")
+
+
+def test_local_page_with_resources(monkeypatch, capsys, tmp_path):
+    folder = tmp_path / "saved page"
+    folder.mkdir()
+    (folder / "page.html").write_text('<script>var a="FLAG-INLINE";</script><link rel="stylesheet" href="a.css?v=1">'
+                                      '<script src="a.js"></script><img src="a.png">')
+    (folder / "a.css").write_text(STYLE)
+    (folder / "a.js").write_text(SCRIPT)
+    (folder / "a.png").write_bytes(PNG)
+    url = (folder / "page.html").as_uri()
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "--include-headers", "FLAG", url)
+    assert code == 0
+    for line in ['var a = "FLAG-INLINE";', 'var a = "FLAG-SCRIPT";', "FLAG-STYLE"]:  # beautified
+        assert line in out
+    code, out = run(monkeypatch, capsys, tmp_path, "FLAG", url)
+    assert "FLAG-INLINE" in out and "FLAG-SCRIPT" not in out
+
+
+def test_remote_page_cannot_use_local_files(web, monkeypatch, capsys, tmp_path):
+    local = tmp_path / "local.js"
+    local.write_text('var a="FLAG-LOCAL";')
+    link = '<script src="{}"></script>'.format(local.as_uri())
+    url = web({"/": ("text/html", "<p>FLAG-PAGE</p>" + link + '<script src="redirect.js"></script>'),
+               "/base": ("text/html", '<base href="{}/"><script src="local.js"></script>'.format(tmp_path.as_uri())),
+               "/redirect.js": local.as_uri(), "/redirect": local.as_uri()})
+    for path, expected in [("/", 0), ("/base", 1), ("/redirect", 2)]:
+        code, out = run(monkeypatch, capsys, tmp_path, "-R", "FLAG", url + path)
+        assert code == expected
+        assert "FLAG-LOCAL" not in out

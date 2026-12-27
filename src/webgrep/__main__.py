@@ -9,6 +9,7 @@ import hashlib
 import jsbeautifier
 import json
 import logging
+import mimetypes
 import os
 import re
 import requests
@@ -45,6 +46,8 @@ Examples:
 
 # -------------------- CONSTANTS SECTION --------------------
 TIMEOUT = 30
+# MIME types of the local files that are handled, in addition to images
+LOCAL_TYPES = ["text/html", "text/css", "text/javascript", "application/javascript"]
 # same exit codes as grep
 EXIT_MATCH, EXIT_NO_MATCH, EXIT_ERROR = 0, 1, 2
 BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
@@ -448,11 +451,17 @@ class LocalFileAdapter(requests.adapters.BaseAdapter):
 
     def send(self, request, **kwargs):
         """ Return the file specified by the given request. """
-        path, resp = os.path.normcase(os.path.normpath(url2pathname(request.path_url))), requests.Response()
+        # the query is ignored, as saved pages can still refer to e.g. "style.css?v=1"
+        path = os.path.normcase(os.path.normpath(url2pathname(urlparse(request.url).path)))
+        resp = requests.Response()
         resp.status_code, resp.reason = self._check_path(request.method, path)
         if resp.status_code == 200 and request.method.lower() != "head":
             try:
                 resp.raw = open(path, 'rb')
+                # set the type from the extension, for the resources that have handlers ; others are grepped as is
+                mime, encoding = mimetypes.guess_type(path)
+                if encoding is None and mime and (mime.startswith("image/") or mime in LOCAL_TYPES):
+                    resp.headers['Content-Type'] = mime
             except (OSError, IOError) as err:
                 resp.status_code = 500
                 resp.reason = str(err)
@@ -481,6 +490,14 @@ class Session(requests.Session):
         super().__init__()
         # otherwise, requests uses the system proxy for a redirected request, even with --disable-proxy
         self.trust_env = False
+
+    def get_redirect_target(self, resp):
+        """ Called for each response. """
+        target = super().get_redirect_target(resp)
+        # like browsers, do not let a Web site redirect to a local file
+        if target and urlparse(urljoin(resp.url, target)).scheme.lower() not in ["http", "https"]:
+            raise requests.exceptions.InvalidSchema("redirection to {}".format(target))
+        return target
 
     def rebuild_proxies(self, prepared_request, proxies):
         """ Called for each redirection. """
@@ -601,7 +618,8 @@ class Resource(object):
          resources from being processed. """
         try:
             target = urljoin(self.path, link.strip())
-            if urlparse(target).scheme not in ["http", "https", "file", "data"]:  # e.g. blob:... or about:blank
+            # skip e.g. blob:... or about:blank and, like browsers, local files unless the page is local too
+            if urlparse(target).scheme not in ["http", "https", "data"] + ["file"] * self.base.startswith("file:"):
                 logger.debug("> Skipping {}".format(target))
                 return
             with Resource(target, self) as res:
@@ -689,7 +707,7 @@ class Resource(object):
             self._update_type()
             return self
         # attach HTTP headers if they are to be grepped
-        if args.inc_headers:
+        if args.inc_headers and not resp.url.startswith("file:"):
             self.resp_headers = resp.headers
         # print debug information if necessary
         Resource.pprint_req(req)

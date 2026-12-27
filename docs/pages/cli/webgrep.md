@@ -114,7 +114,15 @@ A local file can be grepped with a `file://` URL and an absolute path:
 $ webgrep keyword file:///home/user/page.html
 ```
 
-It is grepped as is: as there is no `Content-Type` header, the handlers do not apply and its resources are not followed. For these, serve its folder with `python3 -m http.server --bind 127.0.0.1` and use `http://127.0.0.1:8000/page.html`.
+The type of a local file comes from its extension (e.g. `.html`, `.js`, `.css` or `.png`), so that the [handlers](../handlers.md) also apply. A file of another type is grepped as is.
+
+This also works for a page saved with its resources. With `-r`, the local files that it refers to are grepped, wherever they are, and `-R` also downloads the remote ones:
+
+```console
+$ webgrep -r keyword file:///home/user/saved/page.html
+```
+
+A page from a Web site cannot refer to local files.
 
 ## Options
 

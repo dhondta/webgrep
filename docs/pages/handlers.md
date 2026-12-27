@@ -17,7 +17,7 @@ Handlers transform the downloaded resources, or derive new ones from them, so th
 
 A tool that is not installed is skipped with a warning (see [Installation](installation.md#optional-tools)). A handler that fails on a resource is reported, and the other resources are still processed.
 
-The type of a resource comes from the `Content-Type` header of the response, not from its file name. Handlers also apply when the URL given to `webgrep` is itself a script, a style sheet or an image.
+The type of a resource comes from the `Content-Type` header of the response, not from its file name (except for [local files](cli/webgrep.md#local-files)). Handlers also apply when the URL given to `webgrep` is itself a script, a style sheet or an image.
 
 -----
 
