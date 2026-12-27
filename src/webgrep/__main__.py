@@ -274,6 +274,16 @@ def decode_text(data, rtype=None, charset=None):
     return data.decode("latin-1")
 
 
+def get_origin(url):
+    """ Get the origin of a URL, parsed the same way as when the request is sent (urllib.parse may find another host).
+
+    :param url: URL to be parsed
+    :return: tuple with the scheme, host and port
+    """
+    parsed = urllib3.util.parse_url(url)
+    return parsed.scheme, parsed.host, parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme)
+
+
 def prepare_temp_dir(path=None, keep=False):
     """ Create the temporary folder, only accessible to the current user.
 
@@ -557,8 +567,10 @@ class Resource(object):
         if not self._download or not self._allowed():
             return self
         logger.debug("> Downloading {}".format(self.url))
-        self.headers.update(args.headers)
-        req = requests.Request('GET', self.url, headers=self.headers).prepare()
+        req = requests.Request('GET', self.url, headers={**self.headers, **args.headers}).prepare()
+        # the cookie is meant for the requested URL ; do not leak it to the other sites that the page refers to
+        if get_origin(req.url) != get_origin(url):
+            req.headers.pop('Cookie', None)
         try:
             resp = self._send(req)
         except requests.exceptions.SSLError as e:
@@ -806,7 +818,7 @@ def main():
     web.add_argument("-R", "--all-resources", dest="inc_all", action="store_true",
                      help="also grep all resources (even non-same-origin)")
     web.add_argument("--include-headers", dest="inc_headers", action="store_true", help="also grep HTTP headers")
-    web.add_argument("--cookie", action=GetHeader, help="use a session cookie in the HTTP headers")
+    web.add_argument("--cookie", action=GetHeader, help="use a session cookie in the HTTP headers (same-origin only)")
     web.add_argument("--referer", action=GetHeader, help="provide the referer in the HTTP headers")
     web.add_argument("-k", "--insecure", action="store_true", help="do not verify TLS certificates")
     web = parser.add_argument_group("Proxy settings (by default, system proxy settings are used)")

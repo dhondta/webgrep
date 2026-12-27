@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import decode_text, main, prepare_temp_dir, safe_path
+from webgrep.__main__ import decode_text, get_origin, main, prepare_temp_dir, safe_path
 
 
 # 1x1 transparent PNG
@@ -363,3 +363,65 @@ def test_failed_resource_not_cached(site, monkeypatch, capsys, tmp_path):
         assert code == 0
         assert "FLAG-PAGE" in out
     assert "missing.png" not in (tmp_path / "webgrep" / "cache.json").read_text()
+
+
+@pytest.mark.parametrize("url, same", [
+    ("http://example.com/a/b.png", True),
+    ("HTTP://EXAMPLE.com:80/", True),
+    ("http://user@example.com/", True),
+    ("https://example.com/", False),
+    ("http://example.com:8080/", False),
+    ("http://sub.example.com/", False),
+    ("http://example.com@evil.com/", False),
+    # urllib.parse finds example.com, but the request goes to evil.com
+    ("http://evil.com\\@example.com/", False),
+])
+def test_get_origin(url, same):
+    assert (get_origin(url) == get_origin("http://example.com/")) is same
+
+
+def test_cookie_same_origin_only(monkeypatch, capsys, tmp_path):
+    cookies, ports = {}, []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            cookies[(self.server.server_address[1], self.path)] = self.headers.get("Cookie")
+            main_port, other_port = ports
+            other = "http://127.0.0.1:{}/".format(other_port)
+            if self.path == "/redirect.png":
+                self.send_response(302)
+                self.send_header("Location", other + "redirected.png")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            # the second same-origin image comes after the external one
+            body = '<img src="a.png"><img src="{0}b.png"><img src="c.png"><img src="redirect.png">'.format(other)
+            body = body.encode() if self.path == "/" else PNG
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html" if self.path == "/" else "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    servers = [ThreadingHTTPServer(("127.0.0.1", 0), Handler) for _ in range(2)]
+    for server in servers:
+        ports.append(server.server_address[1])
+        threading.Thread(target=server.serve_forever, args=(0.01, ), daemon=True).start()
+    try:
+        code, _ = run(monkeypatch, capsys, tmp_path, "-R", "--cookie", "session=secret", "FLAG",
+                      "http://127.0.0.1:{}/".format(ports[0]))
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+    assert code == 0
+    assert cookies == {
+        (ports[0], "/"): "session=secret",
+        (ports[0], "/a.png"): "session=secret",
+        (ports[1], "/b.png"): None,
+        (ports[0], "/c.png"): "session=secret",
+        (ports[0], "/redirect.png"): "session=secret",
+        (ports[1], "/redirected.png"): None,
+    }

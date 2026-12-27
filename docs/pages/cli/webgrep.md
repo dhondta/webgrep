@@ -115,7 +115,7 @@ Web options:
                         also grep local resources (same-origin)
   -R, --all-resources   also grep all resources (even non-same-origin)
   --include-headers     also grep HTTP headers
-  --cookie COOKIE       use a session cookie in the HTTP headers
+  --cookie COOKIE       use a session cookie in the HTTP headers (same-origin only)
   --referer REFERER     provide the referer in the HTTP headers
   -k, --insecure        do not verify TLS certificates
 
