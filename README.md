@@ -10,7 +10,7 @@
 [![Coverage Status](https://raw.githubusercontent.com/dhondta/webgrep/coverage-badge/docs/coverage.svg)](https://github.com/dhondta/webgrep/actions/workflows/python-package.yml)
 [![License](https://img.shields.io/pypi/l/webgrep-tool.svg)](https://pypi.python.org/pypi/webgrep-tool/)
 
-WebGrep searches for a pattern in a Web page **and in what the page loads**: scripts, style sheets and images. It relies on the well-known [`grep`](https://linux.die.net/man/1/grep) tool and supports most of its options, but first makes the resources greppable: it beautifies JavaScript, unminifies CSS and extracts the text, metadata and hidden data of images.
+WebGrep searches for a pattern in a Web page **and in what the page loads**: scripts, style sheets, images and more. It relies on the well-known [`grep`](https://linux.die.net/man/1/grep) tool and supports most of its options, but first makes the resources greppable: it beautifies JavaScript, unminifies CSS and extracts the text, metadata and hidden data of images and PDF documents.
 
 It is handy for CTF challenges, Web application assessments, or simply for finding where something comes from in a page.
 
@@ -22,10 +22,10 @@ $ pip install webgrep-tool
 
 :warning: The package is `webgrep-tool`, not `webgrep`, which is another project.
 
-The image handlers rely on optional tools ; those that are missing are skipped with a warning:
+The image and PDF handlers rely on optional tools ; those that are missing are skipped with a warning:
 
 ```session
-$ sudo apt-get install libimage-exiftool-perl steghide binutils tesseract-ocr
+$ sudo apt-get install libimage-exiftool-perl steghide binutils tesseract-ocr poppler-utils
 ```
 
 ## :fast_forward: Quick Start
@@ -61,6 +61,10 @@ Option | Description
 `-r` | also search in the resources of the **same origin** (scheme, host and port)
 `-R` | also search in **all** the resources, including those of other sites
 `--include-headers` | also search in the HTTP response headers
+`--include-errors` | also search in HTTP error pages (e.g. 404)
+`--preprocess` | search in the scripts and style sheets once made readable (`yes`), as downloaded (`no`, faster) or `both`
+`--source-maps` | also search in the original sources of the scripts and style sheets
+`--jobs` | number of parallel downloads
 `--cookie`, `--referer` | set these request headers ; the cookie is only sent to the origin of the given URL
 `--keep-files` | keep the downloaded files, for searching for another pattern without downloading again
 `-k` | do not verify TLS certificates
@@ -78,13 +82,53 @@ Resource | What is done | With
 --- | --- | ---
 Web page | inline scripts and styles are extracted and handled like the ones below | -
 Script | beautifying and deobfuscation | `jsbeautifier`
-Style sheet | unminifying ; the images it refers to are also handled | -
+Style sheet | unminifying ; the images and style sheets it refers to are also handled | -
+Source map | original sources, with `--source-maps` | -
 Image | EXIF metadata | `exiftool`
 Image | printable strings | `strings`
 Image | steganography, with an empty passphrase | `steghide`
 Image | OCR | `tesseract`
+PDF | text | `pdftotext`
+PDF | metadata and printable strings | `exiftool`, `strings`
 
 Adding a handler takes a function and a line in a dictionary: see [Extending WebGrep](https://webgrep.readthedocs.io/en/latest/extending.html).
+
+## :gear: How It Works
+
+Each resource goes through two processes. First, **Create** gets a resource, makes it readable and greps it:
+
+```mermaid
+flowchart LR
+    resource["<b>Resource</b><br/>(represented by URL)"] --> cached{"In cache?"}
+    cached -- Yes --> load["<b>Load</b> from cache"]
+    cached -- No --> wanted{"Download?"}
+    wanted -- No --> stop(["<b>Stop</b><br/>(dispose resource)"])
+    wanted -- Yes --> download["<b>Download</b><br/>and cache"]
+    download --> preprocess["<b>Preprocess</b><br/>(based on resource type)"]
+    preprocess --> grep["<b>Grep</b><br/>(using OS tool)"]
+    load -- "no need to download again<br/>for another pattern" --> grep
+    grep --> handle[["<b>Handle</b><br/>resource"]]
+```
+
+Then, **Handle** derives new resources from it, with tools and by following its links. Each of them goes through *Create* in turn:
+
+```mermaid
+flowchart LR
+    resource["<b>Resource</b><br/>(with its content)"] --> headers{"Include HTTP<br/>headers?"}
+    headers -- Yes --> create1[["<b>Create</b><br/>resource with headers"]]
+    headers -- No --> tool["<b>Apply tool</b><br/>(based on resource type)"]
+    create1 --> tool
+    tool --> create2[["<b>Create</b><br/>resource with tool result"]]
+    create2 --> othertool{"Other tool?"}
+    othertool -- Yes --> tool
+    othertool -- No --> parse["<b>Parse</b><br/>(based on resource type)"]
+    parse --> create3[["<b>Create</b><br/>resource with found item"]]
+    create3 --> otheritem{"Other item?"}
+    otheritem -- Yes --> parse
+    otheritem -- No --> stop(["<b>Stop</b>"])
+```
+
+See [How it works](https://webgrep.readthedocs.io/en/latest/internals.html) for the details.
 
 ## :books: Documentation
 

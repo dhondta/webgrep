@@ -15,8 +15,8 @@ A handler gets a single argument, the `Resource` instance to be handled, with th
 
 | Attribute | Description                                                                                             |
 |-----------|---------------------------------------------------------------------------------------------------------|
-| `content` | content, as UTF-8 bytes for text resources ; **empty for images**, whose content is only in the file      |
-| `type`    | `page`, `image`, `script` or `style`                                                                    |
+| `content` | content, as UTF-8 bytes for text resources ; **empty for images and PDF**, whose content is only in the file |
+| `type`    | `page`, `image`, `script`, `style`, `pdf` or `sourcemap`                                                |
 | `url`     | URL of the resource                                                                                     |
 | `rel_fn`  | file name, relative to the temporary folder ; this is what `-H` displays                                |
 | `abs_fn`  | path to the file ; **not written yet** when the preprocessors run                                       |

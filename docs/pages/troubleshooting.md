@@ -8,13 +8,13 @@ Start with `--verbose`: it shows each request, the type given to each resource, 
 
 **The resource is on another site.** `-r` only covers the [same origin](internals.md#same-origin). Many sites load their scripts from another host, even from a subdomain: use `-R`.
 
-**The pattern has spaces or punctuation.** Scripts and minified style sheets are reformatted before being grepped: `k="FLAG"` becomes `k = "FLAG"`. Search for a shorter pattern, or allow spaces with ` *`.
+**The pattern has spaces or punctuation.** Scripts and minified style sheets are reformatted before being grepped: `k="FLAG"` becomes `k = "FLAG"`. Search for a shorter pattern, allow spaces with ` *`, or use `--preprocess both`.
 
 **The pattern spans several lines.** Like `grep`, WebGrep matches line by line.
 
 **The pattern uses `+`, `?`, `|` or `(...)`.** Patterns are basic regular expressions by default: use `-E`.
 
-**The text is in an image.** Only the output of the tools is grepped. Check that they are [installed](installation.md#optional-tools): do not use `-s`, as it hides the warnings about missing ones.
+**The text is in an image or a PDF.** Only the output of the tools is grepped. Check that they are [installed](installation.md#optional-tools): do not use `-s`, as it hides the warnings about missing ones.
 
 **The cache is used.** With `--keep-files`, a URL that is already in the cache is not downloaded again. Remove the temporary folder to start over.
 
@@ -24,7 +24,7 @@ Start with `--verbose`: it shows each request, the type given to each resource, 
 |--------------------------------------------|----------------------------------------------------------------------------------------|
 | `TLS error`                                | The certificate is not valid. For a private authority, set `REQUESTS_CA_BUNDLE` to its certificate file. For a test server, use `-k`. |
 | `Proxy error`                              | The proxy cannot be reached. Fix the setting or ignore the proxy with `-d`.            |
-| `Failed to get ... (404 - ...)`            | The server refused the request. The body of error pages is not grepped.                |
+| `Failed to get ... (404 - ...)`            | The server refused the request. Use `--include-errors` for grepping the error page.               |
 | `Failed to get ... (403 - ...)`            | The page may need a session: use `--cookie`.                                           |
 | `Read timed out`                           | The server did not respond in time: raise `--timeout`.                                 |
 | `temporary folder ... is owned by another user` | For safety, such a folder is refused: use another one with `--temp-dir`.          |
@@ -37,5 +37,5 @@ An error on a resource does not prevent the others from being processed.
 ## Limitations
 
 - WebGrep does not crawl: the links to other pages are not followed.
-- Some references are not followed: `srcset`, `<picture>`, icons, `style` attributes, video posters and the CSS `@import` rule. Give their URLs explicitly.
+- Frames, fonts, audio and video files are not followed. Give their URLs explicitly.
 - On a terminal, control characters are displayed in a visible form (e.g. `^[` for the escape character), so that a malicious page cannot alter it. They are kept as is when the output goes to a file or another command.

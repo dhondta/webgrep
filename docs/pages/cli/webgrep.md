@@ -4,7 +4,7 @@
 $ webgrep [OPTION]... PATTERN [URL]...
 ```
 
-`webgrep` downloads each URL, saves it to a temporary folder (a new private one by default, see `--temp-dir`) and greps it with the `grep` tool. With `-r` or `-R`, it also downloads and greps the images, scripts and style sheets of the page, after preprocessing them (see [How it works](../internals.md)).
+`webgrep` downloads each URL, saves it to a temporary folder (a new private one by default, see `--temp-dir`) and greps it with the `grep` tool. With `-r` or `-R`, it also downloads and greps the [resources of the page](../handlers.md#web-pages), after preprocessing them (see [How it works](../internals.md)).
 
 The options are the ones of `grep`, except for these:
 
@@ -13,6 +13,10 @@ The options are the ones of `grep`, except for these:
 | `-r`                                  | also grep the resources of the [same origin](../internals.md#same-origin)                  |
 | `-R`                                  | also grep all the resources, including those of other sites                                |
 | `--include-headers`                   | also grep the HTTP response headers                                                        |
+| `--include-errors`                    | also grep the content of HTTP error pages, such as a 404                                   |
+| `--preprocess`                        | grep the scripts and style sheets once [made readable](../handlers.md#scripts), as downloaded or both |
+| `--source-maps`                       | also grep the original sources of the scripts and style sheets                             |
+| `--jobs`                              | number of parallel downloads                                                               |
 | `--cookie`, `--referer`               | set these request headers                                                                  |
 | `-k`                                  | do not verify TLS certificates                                                             |
 | `--timeout`                           | time to wait for a server that does not respond, in seconds                                |
@@ -81,6 +85,18 @@ Grep a page that requires a session:
 $ webgrep -r --cookie 'session=0123456789abcdef' keyword https://example.com/account
 ```
 
+Look for comments left in the original sources of the scripts:
+
+```console
+$ webgrep -r --source-maps -i -E 'todo|fixme|password' https://example.com
+```
+
+Quickly search large scripts, without beautifying them:
+
+```console
+$ webgrep -R --preprocess no -o 'api_key.\{0,50\}' https://example.com
+```
+
 Download once, then search for other patterns:
 
 ```console
@@ -100,7 +116,7 @@ The exit codes are those of `grep`:
 |------|--------------------------------------------------------------------------------------------------------|
 | `0`  | at least one match                                                                                     |
 | `1`  | no match                                                                                               |
-| `2`  | error, e.g. a bad pattern or a given URL that cannot be retrieved (`0` with `-q` if there is a match)  |
+| `2`  | error, e.g. a bad pattern or a given URL that cannot be retrieved (`0` with `-q` if there is a match) ; with `--include-errors`, an HTTP error page counts as retrieved |
 
 A resource of the page that cannot be retrieved is reported on the standard error but does not change the exit code. This allows, for example:
 
@@ -219,7 +235,11 @@ Web options:
   -r, --local-resources
                         also grep local resources (same-origin)
   -R, --all-resources   also grep all resources (even non-same-origin)
+  --preprocess WHEN     grep the scripts and style sheets once made readable ('yes', default),
+                        as downloaded ('no', faster) or in both forms ('both')
+  --source-maps         also grep the original sources given by the source maps of scripts and style sheets
   --include-headers     also grep HTTP headers
+  --include-errors      also grep the content of HTTP error pages (e.g. 404)
   --cookie COOKIE       use a session cookie in the HTTP headers (same-origin only)
   --referer REFERER     provide the referer in the HTTP headers
   -k, --insecure        do not verify TLS certificates
@@ -228,6 +248,7 @@ Web options:
                         stop a handler (e.g. OCR) on a resource after this time (default: 60)
   --max-time SECONDS    give up on a resource not downloaded after this time (default: 300)
   --max-size MB         give up on a resource larger than this size (default: 100)
+  --jobs NUM            number of parallel downloads (default: 4)
 
 Proxy settings (by default, system proxy settings are used):
   -d, --disable-proxy   manually disable proxy

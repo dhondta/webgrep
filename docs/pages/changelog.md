@@ -2,6 +2,14 @@
 
 Only the main changes are listed. See the [commits](https://github.com/dhondta/webgrep/commits/main) for the details.
 
+## 1.24
+
+- More resources are followed: `srcset`, `<picture>`, icons, preloads, image inputs, video posters, `<embed>`, `<object>`, `style` attributes and the CSS `@import` rule.
+- PDF documents are handled: text, metadata and strings. This requires `pdftotext` (`poppler-utils`).
+- Resources are downloaded in parallel. Use `--jobs 1` for the previous behavior.
+- Scripts and style sheets embedded as `data:` URLs are made readable too.
+- New options: `--preprocess`, `--source-maps`, `--include-errors` and `--jobs`.
+
 ## 1.23
 
 **Security**
