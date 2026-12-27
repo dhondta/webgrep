@@ -757,6 +757,11 @@ class Resource(object):
         """ Whether the resource could not be retrieved. """
         return self._error
 
+    @staticmethod
+    def _accept(resp):
+        """ Whether the body of a response is to be grepped. """
+        return resp.status_code == 200 or args.inc_errors and resp.status_code >= 400
+
     def _allowed(self):
         """ Handle only same-origin or also external resources. """
         return self._main or args.inc_all or (args.inc_local and self._same_origin)
@@ -851,7 +856,8 @@ class Resource(object):
         if self._error:
             self.type = "failure"
             return
-        mime = getattr(self, "response", None) and self.response.headers.get('Content-Type')
+        # NB: a response with an error status is considered as false
+        mime = self.response.headers.get('Content-Type') if hasattr(self, "response") else None
         if not mime:
             self.type = "undefined"
             return
@@ -875,7 +881,7 @@ class Resource(object):
             with time_limit(args.max_time), \
                  session.send(req, proxies=get_proxies(req.url), verify=args.verify, timeout=args.timeout,
                               stream=True) as resp:
-                self.content = read_body(resp) if resp.status_code == 200 else b""
+                self.content = read_body(resp) if self._accept(resp) else b""
         except (requests.exceptions.ProxyError, requests.exceptions.SSLError) as e:
             # only skip this resource, so that the others are still grepped ; when a proxy fails, never send the request
             #  directly, as this could reveal the IP address of the user
@@ -898,9 +904,9 @@ class Resource(object):
         self.path = resp.url
         if self.parent is None:
             self.base = "{0.scheme}://{0.netloc}".format(urlparse(resp.url))
-        self._error = resp.status_code != 200
+        self._error = not self._accept(resp)
         self._update_type()
-        if resp.status_code == 200:
+        if not self._error:
             mime = resp.headers.get('Content-Type', "").split(";")[0].strip().lower()
             if self.type in ["other", "undefined"] and mime in GENERIC_TYPES and IMAGE_REGEX.match(self.content):
                 logger.debug("> Image recognized from its content")
@@ -1141,6 +1147,8 @@ def main():
                      help="grep the scripts and style sheets once made readable ('yes', default),\n"
                      "as downloaded ('no', faster) or in both forms ('both')")
     web.add_argument("--include-headers", dest="inc_headers", action="store_true", help="also grep HTTP headers")
+    web.add_argument("--include-errors", dest="inc_errors", action="store_true",
+                     help="also grep the content of HTTP error pages (e.g. 404)")
     web.add_argument("--cookie", action=GetHeader, help="use a session cookie in the HTTP headers (same-origin only)")
     web.add_argument("--referer", action=GetHeader, help="provide the referer in the HTTP headers")
     web.add_argument("-k", "--insecure", action="store_true", help="do not verify TLS certificates")

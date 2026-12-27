@@ -442,9 +442,9 @@ def web():
                 if callable(response):
                     response = response()
                 redirect = isinstance(response, str)
-                ctype, body = ("text/plain", "") if redirect or response is None else response
+                ctype, body, *status = ("text/plain", "") if redirect or response is None else response
                 body = body if isinstance(body, bytes) else body.encode()
-                self.send_response(302 if redirect else 404 if response is None else 200)
+                self.send_response(status[0] if status else 302 if redirect else 404 if response is None else 200)
                 if redirect:
                     self.send_header("Location", response)
                 self.send_header("Content-Type", ctype)
@@ -951,3 +951,11 @@ def test_preprocess(web, monkeypatch, capsys, tmp_path, when, original, beautifi
         assert out.count('var k = "FLAG"') == 3 * beautified
         assert out.count('.a{b:"FLAG"}') == 2 * original
         assert len(re.findall(r'^  b:"FLAG"$', out, re.M)) == 2 * beautified
+
+
+def test_include_errors(web, monkeypatch, capsys, tmp_path):
+    url = web({"/": ("text/html", '<p>FLAG-404</p><script src="a.js"></script>', 404),
+               "/a.js": ("text/javascript", 'var a="FLAG-500"', 500)})
+    assert run(monkeypatch, capsys, tmp_path, "-r", "-o", "FLAG-[0-9]*", url) == (2, "")
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "--include-errors", "-o", "FLAG-[0-9]*", url)
+    assert (code, out) == (0, "FLAG-404\nFLAG-500\n")
