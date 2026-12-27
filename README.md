@@ -99,6 +99,7 @@ Web options:
   --cookie COOKIE       use a session cookie in the HTTP headers (same-origin only)
   --referer REFERER     provide the referer in the HTTP headers
   -k, --insecure        do not verify TLS certificates
+  --timeout SECONDS     give up when a server does not respond for this time (default: 30)
 
 Proxy settings (by default, system proxy settings are used):
   -d, --disable-proxy   manually disable proxy

@@ -9,12 +9,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from webgrep import __version__
-from webgrep.__main__ import decode_text, get_origin, main, prepare_temp_dir, safe_path
+from webgrep.__main__ import decode_text, free_path, get_origin, main, prepare_temp_dir, safe_path
 
 
 # 1x1 transparent PNG
@@ -425,3 +426,153 @@ def test_cookie_same_origin_only(monkeypatch, capsys, tmp_path):
         (ports[0], "/redirect.png"): "session=secret",
         (ports[1], "/redirected.png"): None,
     }
+
+
+@pytest.fixture
+def web():
+    """ Serve responses given as a dictionary of paths and (Content-Type, body) or, for a redirection, a URL. """
+    servers = []
+
+    def _web(responses):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                response = responses.get(self.path)
+                if callable(response):
+                    response = response()
+                redirect = isinstance(response, str)
+                ctype, body = ("text/plain", "") if redirect or response is None else response
+                body = body if isinstance(body, bytes) else body.encode()
+                self.send_response(302 if redirect else 404 if response is None else 200)
+                if redirect:
+                    self.send_header("Location", response)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:  # client gone
+                    pass
+
+            def log_message(self, *args):
+                pass
+        servers.append(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=servers[-1].serve_forever, args=(0.01, ), daemon=True).start()
+        return "http://127.0.0.1:{}".format(servers[-1].server_address[1])
+    yield _web
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+LAST = {"/last.js": ("text/javascript", 'var a="FLAG-LAST";')}
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "/?u=a/b"])
+def test_relative_links(web, monkeypatch, capsys, tmp_path, suffix):
+    page = ("text/html", '<script src="last.js"></script>')
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "FLAG", web({"/": page, "/?u=a/b": page, **LAST}) + suffix)
+    assert code == 0
+    assert "FLAG-LAST" in out
+
+
+def test_base_url(web, monkeypatch, capsys, tmp_path):
+    url = web({"/": ("text/html", '<base href="/sub/"><script src="a.js"></script>'),
+               "/sub/a.js": ("text/javascript", 'var a="FLAG-SUB";')})
+    assert "FLAG-SUB" in run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)[1]
+
+
+def test_redirected_page(web, monkeypatch, capsys, tmp_path):
+    other = web({"/x/": ("text/html", '<script src="a.js"></script>'),
+                 "/x/a.js": ("text/javascript", 'var a="FLAG-REDIRECTED";')})
+    url = web({"/": other + "/x/"})
+    assert "FLAG-REDIRECTED" in run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)[1]
+
+
+@pytest.mark.parametrize("item", [
+    '<img src="http://127.0.0.1:1/x.png">',
+    '<img src="http://[bad/x.png">',
+    '<img src="blob:abc">',
+    '<img src="data:,x">',
+    '<img src="data:image/png">',
+    '<img src="data:image/png;base64,abcde">',
+    '<img src="data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E">',
+    '<style>p{background:url(missing.png)}</style>',
+    '<script></script><style></style>',
+])
+def test_bad_item_does_not_stop(web, monkeypatch, capsys, tmp_path, item):
+    url = web({"/": ("text/html", item + '<script src="last.js"></script>'), **LAST})
+    code, out = run(monkeypatch, capsys, tmp_path, "-R", "FLAG", url)
+    assert code == 0
+    assert "FLAG-LAST" in out
+
+
+def test_failing_handler_does_not_stop(site, monkeypatch, capsys, tmp_path):
+    def fail(*args):
+        raise RuntimeError("failure")
+    monkeypatch.setattr("jsbeautifier.beautify", fail)
+    code, out = run(monkeypatch, capsys, tmp_path, "-r", "FLAG", site)
+    assert code == 0
+    # the original content is grepped
+    for flag in ["FLAG-SCRIPT", "FLAG-INLINE-SCRIPT", "FLAG-STYLE"]:
+        assert flag in out
+
+
+def test_bad_url_does_not_stop(site, monkeypatch, capsys, tmp_path):
+    code, out = run(monkeypatch, capsys, tmp_path, "FLAG", "http://127.0.0.1:1/", site)
+    assert code == 1
+    assert "FLAG-PAGE" in out
+
+
+def test_inline_style_image(web, monkeypatch, capsys, tmp_path):
+    seen = []
+    url = web({"/": ("text/html", "<style>p{background:url( 'a.png' )}</style>"),
+               "/a.png": lambda: seen.append(1) or ("image/png", PNG)})
+    run(monkeypatch, capsys, tmp_path, "-r", "FLAG", url)
+    assert seen == [1]
+
+
+def test_file_and_folder_with_same_name(web, monkeypatch, capsys, tmp_path):
+    names = ["a", "a/b.js", "c/d.js", "c"]
+    url = web({"/": ("text/html", "".join('<script src="{}"></script>'.format(n) for n in names)),
+               **{"/" + n: ("text/javascript", 'var a="FLAG-{}";'.format(i)) for i, n in enumerate(names)}})
+    for _ in range(2):  # the second run uses the cache
+        out = run(monkeypatch, capsys, tmp_path, "--keep-files", "-r", "FLAG", url)[1]
+        for i in range(len(names)):
+            assert "FLAG-{}".format(i) in out
+
+
+def test_free_path(tmp_path):
+    (tmp_path / "a").write_text("")
+    (tmp_path / "b").mkdir()
+    assert free_path(str(tmp_path), "a/x") == "a_/x"
+    assert free_path(str(tmp_path), "b") == "b_"
+    assert free_path(str(tmp_path), "b/x") == "b/x"
+    assert free_path(str(tmp_path), "a") == "a"
+
+
+def test_query_variants(web, monkeypatch, capsys, tmp_path):
+    url = web({"/": ("text/html", '<script src="a.js?v=1"></script><script src="a.js?v=2"></script>'),
+               "/a.js?v=1": ("text/javascript", 'var a="FLAG-1";'),
+               "/a.js?v=2": ("text/javascript", 'var a="FLAG-2";')})
+    for _ in range(2):  # the second run uses the cache
+        out = run(monkeypatch, capsys, tmp_path, "--keep-files", "-r", "FLAG", url)[1]
+        assert "FLAG-1" in out and "FLAG-2" in out
+
+
+def test_timeout(web, monkeypatch, capsys, tmp_path):
+    release = threading.Event()
+    url = web({"/": ("text/html", '<script src="slow.js"></script><script src="last.js"></script>'), **LAST,
+               "/slow.js": lambda: release.wait(10) and None})
+    start = time.monotonic()
+    try:
+        code, out = run(monkeypatch, capsys, tmp_path, "--timeout", "0.3", "-r", "FLAG", url)
+    finally:
+        release.set()
+    assert time.monotonic() - start < 8
+    assert code == 0
+    assert "FLAG-LAST" in out
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "x"])
+def test_bad_timeout(monkeypatch, capsys, tmp_path, value):
+    assert run(monkeypatch, capsys, tmp_path, "--timeout=" + value, "FLAG", "http://127.0.0.1:1/")[0] == 2

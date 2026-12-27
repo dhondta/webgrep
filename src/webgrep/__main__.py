@@ -5,6 +5,7 @@ import bs4
 import codecs
 import coloredlogs
 import gc
+import hashlib
 import jsbeautifier
 import json
 import logging
@@ -17,9 +18,9 @@ import sys
 import tempfile
 import urllib3
 from email.message import Message
-from os.path import basename, commonpath, dirname, exists, join, lexists, realpath, splitext
+from os.path import basename, commonpath, dirname, exists, isdir, isfile, join, lexists, realpath, splitext
 from subprocess import call, Popen, PIPE, STDOUT
-from urllib.parse import unquote, urlparse, urljoin
+from urllib.parse import unquote_to_bytes, urlparse, urljoin
 from urllib.request import getproxies, url2pathname
 
 from .__info__ import __author__, __copyright__, __repository__, __version__
@@ -43,6 +44,7 @@ Examples:
 
 
 # -------------------- CONSTANTS SECTION --------------------
+TIMEOUT = 30
 BOMS = [(codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")]
 CSS_CHARSET_REGEX = re.compile(rb'^@charset "([^"]+)";')
 CSS_URL_REGEX = re.compile(rb'url\(([^)]+)\)')
@@ -99,7 +101,7 @@ def inline_items(tag, rtype=None, attrs=None):
                 res.type = rtype
                 if not hasattr(res, "content"):  # not in cache
                     logger.debug("> Extracting {}".format(res.abs_fn))
-                    res.content = item.text or item.html or item.string
+                    res.content = item.text or ""
                     res.preprocess()
                     with open(res.abs_fn, 'wb') as f:
                         f.write(b(res.content))
@@ -166,6 +168,24 @@ STYLE_PREPROCESSORS = {
 
 
 # -------------------- FUNCTIONS SECTION --------------------
+def run_handler(name, handler, res, default):
+    """ Run a preprocessor or tool on a resource.
+
+    :param name: name of the handler
+    :param handler: function taking the resource and returning a content
+    :param res: resource to be handled
+    :param default: content to be used if the handler fails or does not apply
+    :return: resulting content
+    """
+    try:
+        content = handler(res)
+        return default if content is None else content
+    except Exception as e:
+        logger.error("{} failed on {} ({})".format(name, res.rel_fn, e))
+        logger.debug("Traceback:", exc_info=True)
+        return default
+
+
 def __exit_handler(signal=None, frame=None, code=0):
     """ Exit handler.
 
@@ -284,6 +304,14 @@ def get_origin(url):
     return parsed.scheme, parsed.host, parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme)
 
 
+def positive_float(value):
+    """ Argparse type for a strictly positive number. """
+    number = float(value)
+    if not 0 < number < float("inf"):
+        raise argparse.ArgumentTypeError("must be a positive number: {}".format(value))
+    return number
+
+
 def prepare_temp_dir(path=None, keep=False):
     """ Create the temporary folder, only accessible to the current user.
 
@@ -304,6 +332,23 @@ def prepare_temp_dir(path=None, keep=False):
     # check again, in case another user created it in the meantime
     check_temp_dir(path)
     return path
+
+
+def free_path(folder, path):
+    """ Adapt a relative path so that it does not use a file as a folder, or conversely, as a Web site can have both 'a'
+         and 'a/b'.
+
+    :param folder: folder that the path is relative to
+    :param path: relative path
+    :return: relative path, with '_' appended to the conflicting components
+    """
+    result, names = "", path.split("/")
+    for i, name in enumerate(names):
+        conflicts = isdir if i == len(names) - 1 else isfile
+        while conflicts(join(folder, result, name)):
+            name += "_"
+        result = join(result, name)
+    return result
 
 
 def safe_path(*parts):
@@ -414,7 +459,7 @@ class Resource(object):
     def __init__(self, rurl, parent=None):
         self.url = rurl
         self.parent = parent
-        self.path = dirname(rurl) + "/"
+        self.path = rurl  # URL from which the relative links are resolved
         parsed = urlparse(rurl)
         self.base = "{}://{}".format(parsed.scheme, parsed.netloc)
         self.netloc = parsed.netloc
@@ -427,42 +472,42 @@ class Resource(object):
         # check if the resource is an embedded data
         if parsed.scheme == "data":
             self._download = False
-            # first, decompose the path (data:[parsed.path])
-            #  form: [category]/[type];[encoding],[data]
-            #  e.g.: image/png;base64,...
-            try:
-                rtype, data = parsed.path.split(";", 1)
-                self.type, ext = rtype.split('/', 1)
-                enc, data = data.split(",", 1)
-            except ValueError:  # occurs e.g. with "image/svg+xml,%3Csvg..."
-                rtype, data = parsed.path.split(",", 1)
-                self.type, ext = rtype.split('/', 1)
-                ext = ext.split("+", 1)[0]
-                data = unquote(data)
-                enc = "none"
-            try:
-                if enc.strip() not in ["none", "base64"]:
-                    raise Exception("Bad image encoding")
-            except Exception as e:
-                logger.warning("{} (from {})".format(str(e), self.parent.rel_fn))
-                self._error = True
-                return
+            self.path, self.base = parent.path, parent.base  # relative links are resolved from the parent
+            # first, decompose the URL ; form: data:[type]/[subtype][;parameters][;base64],[data]
+            header, sep, data = rurl.split(":", 1)[1].partition(",")
+            mime, *params = [p.strip() for p in header.split(";")]
+            self.type, _, ext = (mime or "text/plain").partition("/")
+            ext = ext.split("+", 1)[0]
             # the type and extension come from the Web page ; do not let them add path components
-            fn = DATA_NAME.format(*(re.sub(r"[^\w.+-]", "_", str(x)) for x in [self.type, self.parent._raw_data, ext]))
-            self.rel_fn = "{}_{}".format(self.parent.rel_fn, fn)
-            self.abs_fn = "{}_{}".format(self.parent.abs_fn, fn)
+            fn = DATA_NAME.format(*(re.sub(r"[^\w.+-]", "_", str(x)) for x in [self.type, parent._raw_data, ext]))
+            parent._raw_data += 1
+            self.rel_fn = "{}_{}".format(parent.rel_fn, fn)
+            self.abs_fn = "{}_{}".format(parent.abs_fn, fn)
             self._check_path()
+            try:
+                if not sep:
+                    raise ValueError("no data")
+                content = unquote_to_bytes(data)
+                if params and params[-1].lower() == "base64":
+                    # the padding is optional
+                    content = base64.b64decode(content + b"=" * (-len(content) % 4))
+            except ValueError as e:
+                logger.warning("Bad embedded data ({}) in {}".format(e, parent.rel_fn))
+                self._error, self.type = True, "failure"
+                return
             if len(data.strip('.')) > 0:
                 with open(self.abs_fn, 'wb') as f:
-                    content = data if enc == "none" else base64.b64decode(data)
-                    f.write(b(content))
-            self.parent._raw_data += 1
+                    f.write(content)
         # otherwise, compute resource paths
         else:
             url_path = parsed.path
             fn = basename(url_path) or "index.html"
             fp = dirname(url_path).strip('/')
-            self.rel_fn = safe_path(self.netloc, fp, fn)
+            # the same path with another query is another resource
+            query = "{0.params}?{0.query}".format(parsed)
+            if query != "?":
+                fn += "_" + hashlib.sha256(query.encode("utf-8", "replace")).hexdigest()[:8]
+            self.rel_fn = free_path(args.tmp, safe_path(self.netloc, fp, fn))
             self.abs_fn = join(args.tmp, self.rel_fn)
             self._check_path()
         abs_fp = dirname(self.abs_fn)
@@ -503,6 +548,20 @@ class Resource(object):
         if commonpath([tmp, realpath(self.abs_fn)]) != tmp:
             raise ValueError("{} is outside of the temporary folder".format(self.abs_fn))
 
+    def _follow(self, link):
+        """ Grep and handle a resource that this one refers to. A failure is reported, but does not prevent the other
+         resources from being processed. """
+        try:
+            target = urljoin(self.path, link.strip())
+            if urlparse(target).scheme not in ["http", "https", "file", "data"]:  # e.g. blob:... or about:blank
+                logger.debug("> Skipping {}".format(target))
+                return
+            with Resource(target, self) as res:
+                res.grep().handle()
+        except Exception as e:
+            logger.error("Failed to process {} ({})".format(link[:200], e))
+            logger.debug("Traceback:", exc_info=True)
+
     def _is_text(self):
         """ Check whether the downloaded content is text, as binary content must be kept as is. """
         if self.type in ["page", "script", "style"] or self._charset():
@@ -524,17 +583,28 @@ class Resource(object):
         else:
             return self.download()
 
+    def _parse(self):
+        """ Parse the Web page, taking its base URL into account. """
+        self.soup = bs4.BeautifulSoup(self.content, 'html.parser', from_encoding="utf-8")
+        base = self.soup.find("base", href=True)
+        if base is not None:
+            try:
+                self.path = urljoin(self.path, base['href'].strip())
+            except ValueError:
+                logger.warning("Bad base URL in {}".format(self.rel_fn))
+
     def _send(self, req):
         """ Send a prepared request, falling back to no proxy if the proxy fails. """
+        kwargs = {'verify': args.verify, 'timeout': args.timeout, 'stream': True}
         try:
-            return session.send(req, proxies=PROXIES if args.proxy else {}, verify=args.verify, stream=True)
+            return session.send(req, proxies=PROXIES if args.proxy else {}, **kwargs)
         except requests.exceptions.ProxyError:
             if not PROXIES:  # proxy already disabled, just throw the exception
                 raise
             # try next requests disabling the proxy
             logger.debug("Disabling proxy settings")
             globals()['PROXIES'] = {}
-            return session.send(req, proxies={}, verify=args.verify, stream=True)
+            return session.send(req, proxies={}, **kwargs)
 
     def _update_type(self):
         """ Update resource type based on HTTP response content type. """
@@ -588,6 +658,11 @@ class Resource(object):
         Resource.pprint_resp(resp)
         # adjust resource type if necessary
         self.response = resp
+        # relative links are resolved from the final URL ; if the requested page redirects to another site, then
+        #  same-origin means this other site
+        self.path = resp.url
+        if self.parent is None:
+            self.base = "{0.scheme}://{0.netloc}".format(urlparse(resp.url))
         self._error = resp.status_code != 200
         self._update_type()
         if resp.status_code == 200:
@@ -604,7 +679,7 @@ class Resource(object):
                 if self._is_text():
                     self.content = decode_text(self.content, self.type, self._charset()).encode("utf-8", "replace")
                 if self.type == "page":
-                    self.soup = bs4.BeautifulSoup(self.content, 'html.parser', from_encoding="utf-8")
+                    self._parse()
                 self.preprocess()
                 with open(self.abs_fn, 'wb') as f:
                     f.write(b(self.content))
@@ -665,34 +740,30 @@ class Resource(object):
                     if not hasattr(res, "content"):  # not in cache
                         logger.debug("> Deriving {}".format(res.abs_fn))
                         with open(res.abs_fn, 'wb') as f:
-                            f.write(b(handler(self)))
+                            f.write(b(run_handler(tool, handler, self, b"")))
                     res.grep()
         # now, handle resource for some particular types
         if self.type == "page":
             if not args.inc_local and not args.inc_all:
                 return
             if not hasattr(self, "soup"):
-                self.soup = bs4.BeautifulSoup(self.content, 'html.parser', from_encoding="utf-8")
+                self._parse()
             # download images
             for img in self.soup.find_all("img", src=True):
-                with Resource(urljoin(self.path, img['src']), self) as res:
-                    res.grep().handle()
+                self._follow(img['src'])
             # download scripts
             for script in self.soup.find_all("script", src=True):
-                with Resource(urljoin(self.path, script.attrs['src']), self) as res:
-                    res.grep().handle()
+                self._follow(script['src'])
             # download styles
             for link in self.soup.find_all("link", href=True, rel="stylesheet"):
-                with Resource(urljoin(self.path, link.attrs['href']), self) as res:
-                    res.grep().handle()
+                self._follow(link['href'])
         elif self.type == "style":
             # search for image URLs in the style sheet
             for u in CSS_URL_REGEX.findall(self.content):
-                u = u.strip(b("\'\"")).decode()
+                u = u.strip().strip(b("\'\"")).decode("utf-8", "replace")
                 if u.startswith("#"):  # exclude anchor tags
                     continue
-                with Resource(urljoin(self.path, u), self) as res:
-                    res.grep().handle()
+                self._follow(u)
 
     def preprocess(self):
         """ Preprocess the resource according to its type. """
@@ -700,7 +771,7 @@ class Resource(object):
         if hasattr(args, attr):
             for tool, handler in getattr(args, attr):
                 logger.debug("> Preprocessing with {}".format(tool))
-                self.content = handler(self)
+                self.content = run_handler(tool, handler, self, self.content)
             self.content = b(self.content)
 
     @staticmethod
@@ -821,6 +892,8 @@ def main():
     web.add_argument("--cookie", action=GetHeader, help="use a session cookie in the HTTP headers (same-origin only)")
     web.add_argument("--referer", action=GetHeader, help="provide the referer in the HTTP headers")
     web.add_argument("-k", "--insecure", action="store_true", help="do not verify TLS certificates")
+    web.add_argument("--timeout", metavar="SECONDS", type=positive_float, default=TIMEOUT,
+                     help="give up when a server does not respond for this time (default: {})".format(TIMEOUT))
     web = parser.add_argument_group("Proxy settings (by default, system proxy settings are used)")
     web.add_argument("-d", "--disable-proxy", dest="proxy", action="store_false", help="manually disable proxy")
     web.add_argument("--http-proxy", dest="http", action=ProxySetting, help="manually set the HTTP proxy")
@@ -884,10 +957,15 @@ def main():
                 continue
             #  otherwise, download the page and its resources
             logger.debug("Downloading page {} and its associated resources".format(url))
-            with Resource(url) as page:
-                page.grep().handle()
-                if page.tls_error:
-                    code = 1
+            try:
+                with Resource(url) as page:
+                    page.grep().handle()
+                    if page.tls_error:
+                        code = 1
+            except Exception as e:  # go on with the next URL
+                logger.error("Failed to process {} ({})".format(url, e))
+                logger.debug("Traceback:", exc_info=True)
+                code = 1
     except Exception as e:
         logger.exception("Unexpected error: {}".format(str(e)))
         __exit_handler(code=1)
