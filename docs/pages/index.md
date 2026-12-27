@@ -20,11 +20,11 @@ Quick example:
 
 ```console
 $ pip install webgrep-tool
-$ webgrep Welcome https://github.com
-      Welcome home, <br>developers
+$ webgrep -o 'Example [A-Z][a-z]*' https://example.com
+Example Domain
 ```
 
-See [Installation](installation.md) for the system requirements and [Command-line tool](cli/webgrep.md) for the options.
+See [Installation](installation.md) for the system requirements [Command-line tool](cli/webgrep.md) for the options and [Resource handlers](handlers.md) for what can be found in scripts, style sheets and images.
 
 -----
 

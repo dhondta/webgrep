@@ -5,6 +5,30 @@ The handlers are defined in the `HANDLERS SECTION` of [`src/webgrep/__main__.py`
 - **Preprocessors**, applied on downloaded resources ; these *replace* the content of the resource.
 - **Tools**, applied after the resource is downloaded and processed ; these *derive* new resources.
 
+See [Resource handlers](handlers.md) for what the existing ones do.
+
+-----
+
+## The `Resource` instance
+
+A handler gets a single argument, the `Resource` instance to be handled, with the following attributes:
+
+| Attribute | Description                                                                                             |
+|-----------|---------------------------------------------------------------------------------------------------------|
+| `content` | content, as UTF-8 bytes for text resources ; **empty for images**, whose content is only in the file      |
+| `type`    | `page`, `image`, `script` or `style`                                                                    |
+| `url`     | URL of the resource                                                                                     |
+| `rel_fn`  | file name, relative to the temporary folder ; this is what `-H` displays                                |
+| `abs_fn`  | path to the file ; **not written yet** when the preprocessors run                                       |
+| `soup`    | parsed page ([`BeautifulSoup`](https://www.crummy.com/software/BeautifulSoup/bs4/doc/)), for pages only |
+
+It returns the new content, as bytes or text, or `None` if it does not apply: a preprocessor then keeps the content unchanged and a tool derives an empty resource. If it raises an exception, the error is reported and the result is the same as with `None`.
+
+The following helpers are available:
+
+- `b(content)` and `s(content)`: conversion to bytes and to text (UTF-8).
+- `get_cmd("tool")`: handler that runs `tool FILE` in the temporary folder and returns its standard output. For other arguments, write a function, like `steghide` and `tesseract`.
+
 -----
 
 ## Adding preprocessors
@@ -20,7 +44,7 @@ The related constant is a dictionary with the following structure:
 - **Key** = Preprocessor name
 - **Value** = tuple(*type*, *triggering function*, *unavailability error message*)
 
-The followings are valid types:
+The following types are valid:
 
 - `binary`: a call to the help/usage message of the binary is performed to check for its existence ; if it fails, the *unavailability error message* is displayed.
 - `function`: no check ; the function is to be embedded in WebGrep's code (as no check is performed, the *unavailability error message* can simply be `None`).
@@ -33,10 +57,10 @@ The *triggering function* has to take a `Resource` instance in input and to retu
 
     [`jsbeautifier`](https://pypi.org/project/jsbeautifier/) is a Python module that *beautifies, unpacks or deobfuscates JavaScript*, *handling popular online obfuscators*. This is thus a `module` and the *unavailability error message* can simply be "*Python library required for deobfuscating Javascript ; consider running 'pip install jsbeautifier'*".
 
-    The *triggering function* is then simply a lambda calling `jsbeautifier`, for example:
+    The *triggering function* is then simply a lambda calling `jsbeautifier`. As the content is made of bytes while `jsbeautifier` works on text, it is converted with the `s` (to string) and `b` (to bytes) helpers:
 
     ```python
-    lambda resource: jsbeautifier.beautify(resource.content)
+    lambda r: b(jsbeautifier.beautify(s(r.content)))
     ```
 
     The resulting tuple to be set as the value of the `jsbeautifier` key in the `SCRIPT_PREPROCESSORS` dictionary is thus:
@@ -81,3 +105,56 @@ The *triggering function* has to take a `Resource` instance in input and to retu
 
 !!! warning "Running external tools"
     Pass the command as a list of arguments, never through a shell (`shell=True`): the file names are derived from URLs that the Web page controls.
+
+-----
+
+## Complete example
+
+Let us add a tool that decodes the Base64 strings of the scripts, such as:
+
+```js
+var t="RkxBR3tiYXNlNjRfc3RyaW5nfQ==";
+```
+
+1. Write the handler in the `HANDLERS SECTION`:
+
+    ```python
+    def base64_strings(res):
+        """ Decode the Base64 strings of a script. """
+        output = []
+        for match in re.findall(rb"""["']([A-Za-z0-9+/]{8,}={0,2})["']""", res.content):
+            try:
+                output.append(base64.b64decode(match, validate=True))
+            except ValueError:  # not Base64
+                continue
+        return b"\n".join(output)
+    ```
+
+    Inside this function, do not name a variable `b` or `s`, as this would hide the helpers.
+
+2. Register it. There is no tool for scripts yet, hence the constant is to be created. It is found from its name, so nothing else has to be changed:
+
+    ```python
+    SCRIPT_TOOLS = {
+        "base64": ('function', base64_strings, None),
+    }
+    ```
+
+3. Try it:
+
+    ```console
+    $ webgrep -H FLAG http://localhost:8000/token.js
+    localhost:8000/token.js_base64-000.txt:FLAG{base64_string}
+    ```
+
+4. Add a test in `tests/test_webgrep.py`. The `web` fixture serves the given responses and `run` returns the exit code and the output:
+
+    ```python
+    def test_base64_strings(web, monkeypatch, capsys, tmp_path):
+        url = web({"/token.js": ("text/javascript", 'var t="RkxBR3tiYXNlNjRfc3RyaW5nfQ==";')})
+        code, out = run(monkeypatch, capsys, tmp_path, "FLAG", url + "/token.js")
+        assert code == 0
+        assert "FLAG{base64_string}" in out
+    ```
+
+5. Add it to the table of [Resource handlers](handlers.md), with an example and, for a `binary`, to the [optional tools](installation.md#optional-tools).

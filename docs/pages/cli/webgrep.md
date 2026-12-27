@@ -38,6 +38,82 @@ $ webgrep [OPTION]... PATTERN [URL]...
 !!! warning "TLS certificates"
     TLS certificates are verified by default. A resource whose certificate is not valid is reported and skipped. To trust a private certificate authority, set `REQUESTS_CA_BUNDLE` to its certificate file. With `-k` (`--insecure`), certificates are not verified: anyone on the network path can then read the requests, including the cookie given with `--cookie`, and alter the responses.
 
+## Examples
+
+Show which resource each match comes from, and only the match:
+
+```console
+$ webgrep -r -H -o 'FLAG{[^}]*}' http://example.com
+```
+
+Search for several patterns, from a file or from the standard input:
+
+```console
+$ webgrep -r -f patterns.txt http://example.com
+$ printf 'password\nsecret\n' | webgrep -r -i -f - http://example.com
+```
+
+Search in several pages:
+
+```console
+$ webgrep -H keyword http://example.com http://example.com/about
+```
+
+Grep a page that requires a session:
+
+```console
+$ webgrep -r --cookie 'session=0123456789abcdef' keyword https://example.com/account
+```
+
+Download once, then search for other patterns:
+
+```console
+$ webgrep -r --keep-files keyword http://example.com
+$ webgrep --keep-files other http://example.com
+```
+
+A URL that is already in the cache is not downloaded again, even with other options. In particular, adding `-r` or `-R` to the second command has no effect. Remove the temporary folder to start over.
+
+See [Resource handlers](../handlers.md) for examples on scripts, style sheets and images.
+
+## Exit code
+
+The exit codes are those of `grep`:
+
+| Code | Meaning                                                                                                |
+|------|--------------------------------------------------------------------------------------------------------|
+| `0`  | at least one match                                                                                     |
+| `1`  | no match                                                                                               |
+| `2`  | error, e.g. a bad pattern or a given URL that cannot be retrieved (`0` with `-q` if there is a match)  |
+
+A resource of the page that cannot be retrieved is reported on the standard error but does not change the exit code. This allows, for example:
+
+```console
+$ webgrep -q 'Maintenance' https://example.com && echo "The site is down"
+```
+
+## Proxy
+
+The proxy settings of the system are used by default (`HTTP_PROXY` and `HTTPS_PROXY` environment variables). Set another proxy with `--http-proxy` and `--https-proxy`, for example for looking at the requests in an intercepting proxy, or ignore it with `-d`:
+
+```console
+$ webgrep -k --http-proxy http://127.0.0.1:8080 --https-proxy http://127.0.0.1:8080 keyword https://example.com
+$ webgrep -d keyword http://intranet.example.com
+```
+
+!!! warning "Unreachable proxy"
+    If the proxy cannot be reached, WebGrep sends the requests directly. Do not rely on it for hiding your IP address.
+
+## Local files
+
+A local file can be grepped with a `file://` URL and an absolute path:
+
+```console
+$ webgrep keyword file:///home/user/page.html
+```
+
+It is grepped as is: as there is no `Content-Type` header, the handlers do not apply and its resources are not followed. For these, serve its folder with `python3 -m http.server --bind 127.0.0.1` and use `http://127.0.0.1:8000/page.html`.
+
 ## Options
 
 ```console

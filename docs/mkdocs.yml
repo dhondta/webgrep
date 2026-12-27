@@ -10,6 +10,7 @@ nav:
   - Home: index.md
   - Installation: installation.md
   - Command-line tool: cli/webgrep.md
+  - Resource handlers: handlers.md
   - How it works: internals.md
   - Extending WebGrep: extending.md
   - Contributing: contributing.md

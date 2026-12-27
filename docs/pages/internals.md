@@ -32,17 +32,23 @@ Thanks to the second process, **Handle**, the recursion is achieved as, after ha
 
 ## Resource handlers
 
-| Resource type | Handler                                        | Kind         |
-|---------------|------------------------------------------------|--------------|
-| Web page      | inline scripts and styles extraction           | preprocessor |
-| Image         | EXIF metadata (`exiftool`)                     | tool         |
-| Image         | steganography, empty passphrase (`steghide`)   | tool         |
-| Image         | strings (`strings`)                            | tool         |
-| Image         | OCR (`tesseract`)                              | tool         |
-| Script        | beautifying and deobfuscation (`jsbeautifier`) | preprocessor |
-| Style sheet   | unminifying (regular expressions)              | preprocessor |
+In the *Create* process, **preprocessors** replace the content of a resource. In the *Handle* process, **tools** derive new resources from it. See [Resource handlers](handlers.md) for the available ones, with examples, and [Extending WebGrep](extending.md) for adding some.
 
-The images referenced in the style sheets are also processed. See [Extending WebGrep](extending.md) for adding handlers.
+-----
+
+## Same origin
+
+With `-r`, only the resources of the same origin as the page are downloaded: the scheme, the host and the port must all be the same. For example, for `https://example.com`:
+
+| Resource                           | With `-r` | With `-R` |
+|------------------------------------|-----------|-----------|
+| `https://example.com/img/logo.png` | yes       | yes       |
+| `http://example.com/logo.png`      | no        | yes       |
+| `https://static.example.com/a.js`  | no        | yes       |
+| `https://example.com:8443/a.js`    | no        | yes       |
+| `data:image/png;base64,...`        | yes       | yes       |
+
+If the page redirects to another site, this other site is the origin. The cookie given with `--cookie` is more restricted: it is only sent to the origin of the URL given in the command line, also with `-R`.
 
 -----
 
@@ -51,3 +57,5 @@ The images referenced in the style sheets are also processed. See [Extending Web
 Text resources are converted to UTF-8 when they are downloaded, so that a pattern matches whatever the original charset. The charset comes from the byte order mark, the `Content-Type` header, then the resource itself (`<meta>` tag or `@charset` rule). Without a valid one, UTF-8 is tried first. Images and other binary files are kept as is.
 
 Each resource is grepped by running `grep` with the options given to `webgrep`, in the temporary folder. The pattern and the file name are passed to `grep` as separate arguments, never through a shell: the file names are derived from URLs that the Web page controls.
+
+The errors of `grep` go to the standard error, only once, as a bad pattern gives the same error for each resource.
