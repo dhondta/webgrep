@@ -95,7 +95,7 @@ The handlers are in [`handlers.py`](https://github.com/dhondta/webgrep/blob/main
 
 ## :gear: How It Works
 
-Each resource goes through two processes. First, **Create** gets a resource, makes it readable and greps it:
+Each resource goes through two processes. First, **Create** gets a resource, makes it readable and greps it.
 
 ```mermaid
 flowchart LR
@@ -110,7 +110,7 @@ flowchart LR
     grep --> handle[["<b>Handle</b><br/>resource"]]
 ```
 
-Then, **Handle** derives new resources from it, with tools and by following its links. Each of them goes through *Create* in turn:
+Then, **Handle** derives new resources from it, with tools and by following its links. Each of them goes through *Create* in turn.
 
 ```mermaid
 flowchart LR

@@ -117,6 +117,8 @@ jobs:
       name: Cleanup README
       run: |
         sed -ri 's/^(##*)\s*:.*:\s*/\1 /g' README.md
+        # PyPI does not render Mermaid charts
+        sed -ri '/^```mermaid\s*$/,/^```\s*$/d' README.md
         awk '{if (match($0,"## Supporters")) exit; print}' README.md > README
         mv -f README README.md
     - if: steps.version.outputs.new == 'true'
