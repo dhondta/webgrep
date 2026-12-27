@@ -94,15 +94,17 @@ $ webgrep -q 'Maintenance' https://example.com && echo "The site is down"
 
 ## Proxy
 
-The proxy settings of the system are used by default (`HTTP_PROXY` and `HTTPS_PROXY` environment variables). Set another proxy with `--http-proxy` and `--https-proxy`, for example for looking at the requests in an intercepting proxy, or ignore it with `-d`:
+The proxy settings of the system are used by default (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables). Set another proxy with `--http-proxy` and `--https-proxy`, for example for looking at the requests in an intercepting proxy, or ignore it with `-d`:
 
 ```console
 $ webgrep -k --http-proxy http://127.0.0.1:8080 --https-proxy http://127.0.0.1:8080 keyword https://example.com
 $ webgrep -d keyword http://intranet.example.com
 ```
 
-!!! warning "Unreachable proxy"
-    If the proxy cannot be reached, WebGrep sends the requests directly. Do not rely on it for hiding your IP address.
+If the proxy cannot be reached, the resource is reported and skipped: WebGrep never falls back to a direct connection. `NO_PROXY` applies to the proxies of the system, not to the ones set with `--http-proxy` and `--https-proxy`.
+
+!!! warning "One proxy per scheme"
+    `--http-proxy` only applies to `http://` URLs and `--https-proxy` to `https://` ones. Set both if no request may be sent directly, as a page can refer to resources with either scheme.
 
 ## Local files
 

@@ -21,7 +21,7 @@ from email.message import Message
 from os.path import basename, commonpath, dirname, exists, isdir, isfile, join, lexists, realpath, splitext
 from subprocess import call, Popen, PIPE, STDOUT
 from urllib.parse import unquote_to_bytes, urlparse, urljoin
-from urllib.request import getproxies, url2pathname
+from urllib.request import url2pathname
 
 from .__info__ import __author__, __copyright__, __repository__, __version__
 
@@ -54,8 +54,6 @@ DATE_FORMAT = '%H:%M:%S'
 DEVNULL = open(os.devnull, 'w')
 DATA_NAME = '{}-{:>03}.{}'
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(message)s'
-PROXIES = getproxies() or {k.split('_')[0].lower(): os.environ[k] for k in ['HTTP_PROXY', 'HTTPS_PROXY', 'FTP_PROXY'] \
-                           if k in os.environ.keys()}
 CACHE_FILE = "cache.json"
 PATTERN_FILE = ".patterns"
 
@@ -297,6 +295,17 @@ def decode_text(data, rtype=None, charset=None):
     return data.decode("latin-1")
 
 
+def get_proxies(url):
+    """ Get the proxies to be used for a URL.
+
+    :param url: URL to be requested
+    :return: dictionary of proxies per scheme ; the system proxies honor NO_PROXY, not the ones set manually
+    """
+    if not args.proxy:
+        return {}
+    return {**requests.utils.get_environ_proxies(url), **args.proxies}
+
+
 def get_origin(url):
     """ Get the origin of a URL, parsed the same way as when the request is sent (urllib.parse may find another host).
 
@@ -459,9 +468,23 @@ class LocalFileAdapter(requests.adapters.BaseAdapter):
 class ProxySetting(argparse.Action):
     """ Manually set proxy setting. """
     def __call__(self, parser, args, values, option_string=None):
+        if not hasattr(args, "proxies"):
+            args.proxies = {}
         if values is not None:
-            PROXIES[self.dest] = values
+            args.proxies[self.dest] = values
         delattr(args, self.dest)
+
+
+class Session(requests.Session):
+    """ Session applying the proxy settings to every request, including the redirected ones. """
+    def __init__(self):
+        super().__init__()
+        # otherwise, requests uses the system proxy for a redirected request, even with --disable-proxy
+        self.trust_env = False
+
+    def rebuild_proxies(self, prepared_request, proxies):
+        """ Called for each redirection. """
+        return super().rebuild_proxies(prepared_request, get_proxies(prepared_request.url))
 
 
 class Resource(object):
@@ -618,19 +641,6 @@ class Resource(object):
             except ValueError:
                 logger.warning("Bad base URL in {}".format(self.rel_fn))
 
-    def _send(self, req):
-        """ Send a prepared request, falling back to no proxy if the proxy fails. """
-        kwargs = {'verify': args.verify, 'timeout': args.timeout, 'stream': True}
-        try:
-            return session.send(req, proxies=PROXIES if args.proxy else {}, **kwargs)
-        except requests.exceptions.ProxyError:
-            if not PROXIES:  # proxy already disabled, just throw the exception
-                raise
-            # try next requests disabling the proxy
-            logger.debug("Disabling proxy settings")
-            globals()['PROXIES'] = {}
-            return session.send(req, proxies={}, **kwargs)
-
     def _update_type(self):
         """ Update resource type based on HTTP response content type. """
         if self._error:
@@ -667,11 +677,14 @@ class Resource(object):
         if get_origin(req.url) != get_origin(url):
             req.headers.pop('Cookie', None)
         try:
-            resp = self._send(req)
-        except requests.exceptions.SSLError as e:
-            # only skip this resource, so that the others are still grepped
-            logger.error("Failed to get {} (TLS error: {}) ; use '-k' to skip certificate verification"
-                         .format(self.url, e))
+            resp = session.send(req, proxies=get_proxies(req.url), verify=args.verify, timeout=args.timeout,
+                                stream=True)
+        except (requests.exceptions.ProxyError, requests.exceptions.SSLError) as e:
+            # only skip this resource, so that the others are still grepped ; when a proxy fails, never send the request
+            #  directly, as this could reveal the IP address of the user
+            error, hint = ("Proxy", "'-d' to disable the proxy") if isinstance(e, requests.exceptions.ProxyError) else \
+                          ("TLS", "'-k' to skip certificate verification")
+            logger.error("Failed to get {} ({} error: {}) ; use {}".format(self.url, error, e, hint))
             self._error = True
             self._update_type()
             return self
@@ -968,6 +981,8 @@ def main():
                 args.cache = json.load(f)
         except Exception:
             args.cache = {}
+    if not hasattr(args, "proxies"):
+        args.proxies = {}
     if not hasattr(args, "headers"):
         args.headers = {}
     # verify TLS certificates by default ; prepared requests ignore the CA bundle variables, hence reading them here
@@ -992,7 +1007,7 @@ def main():
     # running the main stuff ;
     done = []
     try:
-        session = requests.Session()
+        session = Session()
         session.mount("file://", LocalFileAdapter())
         logger.debug("Using temporary folder {}".format(args.tmp))
         logger.debug("Cache {}".format(["enabled", "disabled"][args.cache is None]))

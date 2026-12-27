@@ -656,3 +656,44 @@ def test_closed_output(site, tmp_path):
     assert p.returncode == 2
     assert b"BrokenPipe" not in p.stderr and b"Broken pipe" not in p.stderr
     assert not (tmp_path / "webgrep").exists()
+
+
+@pytest.fixture
+def proxied(web, monkeypatch):
+    """ Serve a proxy and two sites, the second one redirecting to the first one. """
+    for name in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    direct = web({"/": ("text/html", "<p>FLAG-DIRECT</p>")})
+    # a request sent to a proxy holds the full URL
+    proxy = web({direct + "/": ("text/html", "<p>FLAG-PROXY</p>")})
+    return proxy, direct, web({"/": direct + "/"})
+
+
+def grep_flag(monkeypatch, capsys, tmp_path, *argv):
+    monkeypatch.setattr(sys, "argv", ["webgrep", "--temp-dir", str(tmp_path / "webgrep"), "-o", "FLAG-[A-Z]*", *argv])
+    with pytest.raises(SystemExit) as e:
+        main()
+    return e.value.code, capsys.readouterr().out.strip()
+
+
+def test_proxy(proxied, monkeypatch, capsys, tmp_path):
+    proxy, direct, redirect = proxied
+    grep = functools.partial(grep_flag, monkeypatch, capsys, tmp_path)
+    assert grep("--http-proxy", proxy, direct) == (0, "FLAG-PROXY")
+    assert grep(direct) == (0, "FLAG-DIRECT")  # the previous setting is not kept
+    monkeypatch.setenv("http_proxy", proxy)
+    assert grep(direct) == (0, "FLAG-PROXY")
+    assert grep("-d", direct) == (0, "FLAG-DIRECT")
+    assert grep("-d", redirect) == (0, "FLAG-DIRECT")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    assert grep(direct) == (0, "FLAG-DIRECT")
+    assert grep("--http-proxy", proxy, direct) == (0, "FLAG-PROXY")
+
+
+def test_unreachable_proxy(proxied, monkeypatch, capsys, tmp_path):
+    _, direct, _ = proxied
+    grep = functools.partial(grep_flag, monkeypatch, capsys, tmp_path)
+    assert grep("--http-proxy", "http://127.0.0.1:1", direct) == (2, "")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    assert grep(direct) == (2, "")
